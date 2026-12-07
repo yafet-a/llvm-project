@@ -1437,8 +1437,15 @@ static void hoist(Instruction &I, const DominatorTree *DT, const Loop *CurLoop,
   // then moving to the preheader means we should strip attributes on the call
   // that can cause UB since we may be hoisting above conditions that allowed
   // inferring those attributes. They may not be valid at the preheader.
+  auto HasLoadStoreBundles = [](const Instruction &Inst) {
+    if (auto *LI = dyn_cast<LoadInst>(&Inst))
+      return LI->hasOperandBundles();
+    if (auto *SI = dyn_cast<StoreInst>(&Inst))
+      return SI->hasOperandBundles();
+    return false;
+  };
   if ((I.hasMetadataOtherThanDebugLoc() || isa<CallInst>(I) ||
-       I.hasUBImplyingAttrs()) &&
+       HasLoadStoreBundles(I)) &&
       // The check on hasMetadataOtherThanDebugLoc is to prevent us from burning
       // time in isGuaranteedToExecute if we don't actually have anything to
       // drop.  It is a compile time optimization, not required for correctness.
@@ -1765,7 +1772,7 @@ bool llvm::promoteLoopAccessesToScalars(
       // If there is an non-load/store instruction in the loop, we can't promote
       // it.
       if (LoadInst *Load = dyn_cast<LoadInst>(UI)) {
-        if (U.getOperandNo() != LoadInst::getPointerOperandIndex())
+        if (&U != &Load->getOperandUse(LoadInst::getPointerOperandIndex()))
           continue;
         if (!Load->isUnordered())
           return false;

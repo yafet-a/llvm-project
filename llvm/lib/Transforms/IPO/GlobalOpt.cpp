@@ -383,10 +383,10 @@ static bool collectSRATypes(DenseMap<uint64_t, GlobalPart> &Parts,
       // This is storing the global address into somewhere (or referencing it
       // in an operand bundle), not accessing the global as a pointer operand.
       if (auto *SI = dyn_cast<StoreInst>(V);
-          SI && U->getOperandNo() != StoreInst::getPointerOperandIndex())
+          SI && U != &SI->getOperandUse(StoreInst::getPointerOperandIndex()))
         return false;
       if (auto *LI = dyn_cast<LoadInst>(V);
-          LI && U->getOperandNo() != LoadInst::getPointerOperandIndex())
+          LI && U != &LI->getOperandUse(LoadInst::getPointerOperandIndex()))
         return false;
 
       APInt Offset(DL.getIndexTypeSizeInBits(Ptr->getType()), 0);

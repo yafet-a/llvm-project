@@ -90,7 +90,7 @@ static bool analyzeGlobalAux(const Value *V, GlobalStatus &GS,
           GS.HasMultipleAccessingFunctions = true;
       }
       if (const LoadInst *LI = dyn_cast<LoadInst>(I)) {
-        if (U.getOperandNo() != LoadInst::getPointerOperandIndex())
+        if (&U != &LI->getOperandUse(LoadInst::getPointerOperandIndex()))
           return true;
         GS.IsLoaded = true;
         // Don't hack on volatile loads.
@@ -99,7 +99,7 @@ static bool analyzeGlobalAux(const Value *V, GlobalStatus &GS,
         GS.Ordering = strongerOrdering(GS.Ordering, LI->getOrdering());
       } else if (const StoreInst *SI = dyn_cast<StoreInst>(I)) {
         // Don't allow a store OF the address or bundle use, only stores TO.
-        if (U.getOperandNo() != StoreInst::getPointerOperandIndex())
+        if (&U != &SI->getOperandUse(StoreInst::getPointerOperandIndex()))
           return true;
 
         // Don't hack on volatile stores.

@@ -663,7 +663,7 @@ static bool findArgParts(Argument *Arg, const DataLayout &DL, AAResults &AAR,
     }
 
     if (auto *LI = dyn_cast<LoadInst>(V)) {
-      if (U->getOperandNo() != LoadInst::getPointerOperandIndex())
+      if (U != &LI->getOperandUse(LoadInst::getPointerOperandIndex()))
         return false;
       if (!*HandleEndUser(LI, LI->getType(), /* GuaranteedToExecute */ false))
         return false;

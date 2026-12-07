@@ -71,7 +71,7 @@ bool llvm::isAllocaPromotable(const AllocaInst *AI) {
   for (const Use &UseRef : AI->uses()) {
     const User *U = UseRef.getUser();
     if (const LoadInst *LI = dyn_cast<LoadInst>(U)) {
-      if (UseRef.getOperandNo() != LoadInst::getPointerOperandIndex())
+      if (&UseRef != &LI->getOperandUse(LoadInst::getPointerOperandIndex()))
         return false;
       // Note that atomic loads can be transformed; atomic semantics do
       // not have any meaning for a local alloca.
@@ -82,7 +82,7 @@ bool llvm::isAllocaPromotable(const AllocaInst *AI) {
       else if (LI->getType() != ExpectedType)
         return false;
     } else if (const StoreInst *SI = dyn_cast<StoreInst>(U)) {
-      if (UseRef.getOperandNo() != StoreInst::getPointerOperandIndex())
+      if (&UseRef != &SI->getOperandUse(StoreInst::getPointerOperandIndex()))
         return false; // Don't allow a store OF the AI or bundle use, only INTO.
       // Note that atomic stores can be transformed; atomic semantics do
       // not have any meaning for a local alloca.

@@ -1522,11 +1522,11 @@ static const Instruction *findMayClobberedPtrAccess(LoadInst *Load,
 
   for (Use &UseRef : PtrOp->uses()) {
     User *U = UseRef.getUser();
-    bool IsMemAccess =
-        (isa<LoadInst>(U) &&
-         UseRef.getOperandNo() == LoadInst::getPointerOperandIndex()) ||
-        (isa<StoreInst>(U) &&
-         UseRef.getOperandNo() == StoreInst::getPointerOperandIndex());
+    bool IsMemAccess = false;
+    if (auto *LI = dyn_cast<LoadInst>(U))
+      IsMemAccess = &UseRef == &LI->getOperandUse(LoadInst::getPointerOperandIndex());
+    else if (auto *SI = dyn_cast<StoreInst>(U))
+      IsMemAccess = &UseRef == &SI->getOperandUse(StoreInst::getPointerOperandIndex());
     if (U != Load && IsMemAccess) {
       auto *I = cast<Instruction>(U);
       if (I->getFunction() == Load->getFunction() && DT->dominates(I, Load)) {
@@ -1549,11 +1549,11 @@ static const Instruction *findMayClobberedPtrAccess(LoadInst *Load,
   // use that lies between any other potentially available use and Load.
   for (Use &UseRef : PtrOp->uses()) {
     User *U = UseRef.getUser();
-    bool IsMemAccess =
-        (isa<LoadInst>(U) &&
-         UseRef.getOperandNo() == LoadInst::getPointerOperandIndex()) ||
-        (isa<StoreInst>(U) &&
-         UseRef.getOperandNo() == StoreInst::getPointerOperandIndex());
+    bool IsMemAccess = false;
+    if (auto *LI = dyn_cast<LoadInst>(U))
+      IsMemAccess = &UseRef == &LI->getOperandUse(LoadInst::getPointerOperandIndex());
+    else if (auto *SI = dyn_cast<StoreInst>(U))
+      IsMemAccess = &UseRef == &SI->getOperandUse(StoreInst::getPointerOperandIndex());
     if (U != Load && IsMemAccess) {
       auto *I = cast<Instruction>(U);
       if (I->getFunction() == Load->getFunction() &&

@@ -34,11 +34,11 @@ bool llvm::canTrackGlobalVariableInterprocedurally(GlobalVariable *GV) {
     // Currently all users of a global variable have to be non-volatile loads
     // or stores of the global type, and the global cannot be stored itself.
     if (auto *Store = dyn_cast<StoreInst>(U))
-      return UseRef.getOperandNo() == StoreInst::getPointerOperandIndex() &&
+      return &UseRef == &Store->getOperandUse(StoreInst::getPointerOperandIndex()) &&
              !Store->isVolatile() &&
              Store->getValueOperand()->getType() == GV->getValueType();
     if (auto *Load = dyn_cast<LoadInst>(U))
-      return UseRef.getOperandNo() == LoadInst::getPointerOperandIndex() &&
+      return &UseRef == &Load->getOperandUse(LoadInst::getPointerOperandIndex()) &&
              !Load->isVolatile() && Load->getType() == GV->getValueType();
 
     return false;
