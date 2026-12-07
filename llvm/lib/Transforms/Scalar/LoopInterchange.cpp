@@ -27,6 +27,7 @@
 #include "llvm/Analysis/LoopPass.h"
 #include "llvm/Analysis/OptimizationRemarkEmitter.h"
 #include "llvm/Analysis/ScalarEvolution.h"
+#include "llvm/Analysis/ScalarEvolutionDivision.h"
 #include "llvm/Analysis/ScalarEvolutionExpressions.h"
 #include "llvm/IR/BasicBlock.h"
 #include "llvm/IR/DiagnosticInfo.h"
@@ -36,6 +37,7 @@
 #include "llvm/IR/InstrTypes.h"
 #include "llvm/IR/Instruction.h"
 #include "llvm/IR/Instructions.h"
+#include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/User.h"
 #include "llvm/IR/Value.h"
 #include "llvm/IR/Verifier.h"
@@ -197,7 +199,9 @@ static bool populateDependencyMatrix(const ScalarOptions &Opts,
                           << " Src:" << *Src << "\n Dst:" << *Dst << '\n');
         unsigned Levels = D->getLevels();
         char Direction;
-        for (unsigned II = 1; II <= Levels; ++II) {
+        // Index dependence levels starting from this nest's outermost loop.
+        unsigned Base = L->getLoopDepth();
+        for (unsigned II = Base; II <= Levels && II < Base + Level; ++II) {
           // `DVEntry::LE` is converted to `*`. This is because `LE` means `<`
           // or `=`, for which we don't have an equivalent representation, so
           // that the conservative approximation is necessary. The same goes for
@@ -220,18 +224,16 @@ static bool populateDependencyMatrix(const ScalarOptions &Opts,
         // dependency vector with '*'.
         if (D->isConfused()) {
           assert(Dep.empty() && "Expected empty dependency vector");
-          Dep.assign(L->getLoopDepth() + Level - 1, '*');
+          Dep.assign(Level, '*');
         }
 
-        while (Dep.size() < L->getLoopDepth() + Level - 1) {
-          Dep.push_back('I');
+        Loop *Sub =
+            L->getSubLoops().empty() ? nullptr : L->getSubLoops().front();
+        char PadDir =
+            Sub && (Sub->contains(Src) != Sub->contains(Dst)) ? '*' : 'I';
+        while (Dep.size() < Level) {
+          Dep.push_back(PadDir);
         }
-
-        // Dependence analysis reports levels for the full enclosing loop nest.
-        // Keep only the suffix that corresponds to the selected perfect
-        // subnest.
-        if (Dep.size() > Level)
-          Dep.erase(Dep.begin(), Dep.end() - Level);
 
         // If all the elements of any direction vector have only '*', legality
         // can't be proven. Exit early to save compile time.
@@ -476,7 +478,8 @@ public:
 
 private:
   bool tightlyNested(Loop *Outer, Loop *Inner);
-  bool containsUnsafeInstructions(BasicBlock *BB, Instruction *Skip);
+  bool containsUnsafeInstructions(BasicBlock *BB, Instruction *Skip,
+                                  bool AllowInvariantLoads = false);
 
   /// Traverse all PHI nodes in the header of each loop in the loop nest
   /// starting from \p OuterLoop, and perform the following checks:
@@ -831,11 +834,18 @@ struct LoopInterchange {
 
 } // end anonymous namespace
 
-bool LoopInterchangeLegality::containsUnsafeInstructions(BasicBlock *BB,
-                                                         Instruction *Skip) {
-  return any_of(*BB, [Skip](const Instruction &I) {
+bool LoopInterchangeLegality::containsUnsafeInstructions(
+    BasicBlock *BB, Instruction *Skip, bool AllowInvariantLoads) {
+  return any_of(*BB, [Skip, AllowInvariantLoads, this](const Instruction &I) {
     if (&I == Skip)
       return false;
+    // Allow inner-loop-invariant simple loads; the dependence matrix checks
+    // legality of reordering them across the interchange.
+    if (AllowInvariantLoads)
+      if (const auto *LI = dyn_cast<LoadInst>(&I))
+        if (LI->isSimple() &&
+            InnerLoop->isLoopInvariant(LI->getPointerOperand()))
+          return false;
     return I.mayHaveSideEffects() || I.mayReadFromMemory();
   });
 }
@@ -940,17 +950,24 @@ bool LoopInterchangeLegality::tightlyNested(Loop *OuterLoop, Loop *InnerLoop) {
   if (InnerReductions.size() == 1)
     Skip = InnerReductions[0].LcssaStore;
 
+  // Only allow invariant loads between loops for a simple two-deep chain.
+  bool AllowInvariantLoads =
+      Opts.loop_interchange_allow_inner_invariant_loads &&
+      OuterLoop->getSubLoops().size() == 1 &&
+      OuterLoop->getSubLoops().front() == InnerLoop &&
+      InnerLoop->getSubLoops().empty();
+
   // We do not have any basic block in between now make sure the outer header
   // and outer loop latch doesn't contain any unsafe instructions.
-  if (containsUnsafeInstructions(OuterLoopHeader, Skip) ||
-      containsUnsafeInstructions(OuterLoopLatch, Skip))
+  if (containsUnsafeInstructions(OuterLoopHeader, Skip, AllowInvariantLoads) ||
+      containsUnsafeInstructions(OuterLoopLatch, Skip, AllowInvariantLoads))
     return false;
 
   // Also make sure the inner loop preheader does not contain any unsafe
   // instructions. Note that all instructions in the preheader will be moved to
   // the outer loop header when interchanging.
   if (InnerLoopPreHeader != OuterLoopHeader &&
-      containsUnsafeInstructions(InnerLoopPreHeader, Skip))
+      containsUnsafeInstructions(InnerLoopPreHeader, Skip, AllowInvariantLoads))
     return false;
 
   BasicBlock *InnerLoopExit = InnerLoop->getExitBlock();
@@ -1330,6 +1347,14 @@ bool LoopInterchangeLegality::isInnerReduction(
 }
 
 bool LoopInterchangeLegality::checkInductionsAndReductions(Loop *OuterLoop) {
+  // Bail out if the nest has sibling subloops (only simple chains supported).
+  for (Loop *L = OuterLoop; L; L = L->getSubLoops().front()) {
+    if (L->getSubLoops().size() > 1)
+      return false;
+    if (L->getSubLoops().empty())
+      break;
+  }
+
   auto ChildLoop = [](Loop *L) {
     assert(L->getSubLoops().size() <= 1 &&
            "Expect at most one child loop for now.");
@@ -1882,6 +1907,19 @@ int LoopInterchangeProfitability::getInstrOrderCost() {
         GoodBasePtrs.insert(BasePtr);
       else if (SE->isKnownPredicate(ICmpInst::ICMP_SLT, OuterStep, InnerStep))
         BadBasePtrs.insert(BasePtr);
+      else {
+        // Fall back to exact symbolic divisibility on raw coefficients when
+        // parametric extents prevent SCEV from proving a strict ordering.
+        const SCEV *Q, *R;
+        SCEVDivision::divide(*SE, *InnerCoeff, *OuterCoeff, &Q, &R);
+        if (R->isZero() && !isa<SCEVConstant>(Q)) {
+          BadBasePtrs.insert(BasePtr);
+        } else {
+          SCEVDivision::divide(*SE, *OuterCoeff, *InnerCoeff, &Q, &R);
+          if (R->isZero() && !isa<SCEVConstant>(Q))
+            GoodBasePtrs.insert(BasePtr);
+        }
+      }
     }
   }
 

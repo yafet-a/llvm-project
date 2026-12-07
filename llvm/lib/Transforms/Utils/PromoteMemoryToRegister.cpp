@@ -68,8 +68,11 @@ bool llvm::isAllocaPromotable(const AllocaInst *AI) {
   // All loads and stores must use the same type (determined by the first one
   // seen). We don't require the type to match the alloca's declared type.
   Type *ExpectedType = nullptr;
-  for (const User *U : AI->users()) {
+  for (const Use &UseRef : AI->uses()) {
+    const User *U = UseRef.getUser();
     if (const LoadInst *LI = dyn_cast<LoadInst>(U)) {
+      if (UseRef.getOperandNo() != LoadInst::getPointerOperandIndex())
+        return false;
       // Note that atomic loads can be transformed; atomic semantics do
       // not have any meaning for a local alloca.
       if (LI->isVolatile())
@@ -79,8 +82,8 @@ bool llvm::isAllocaPromotable(const AllocaInst *AI) {
       else if (LI->getType() != ExpectedType)
         return false;
     } else if (const StoreInst *SI = dyn_cast<StoreInst>(U)) {
-      if (SI->getValueOperand() == AI)
-        return false; // Don't allow a store OF the AI, only INTO the AI.
+      if (UseRef.getOperandNo() != StoreInst::getPointerOperandIndex())
+        return false; // Don't allow a store OF the AI or bundle use, only INTO.
       // Note that atomic stores can be transformed; atomic semantics do
       // not have any meaning for a local alloca.
       if (SI->isVolatile())

@@ -97,6 +97,7 @@
 #include "llvm/Transforms/Scalar/DFAJumpThreading.h"
 #include "llvm/Transforms/Scalar/DeadStoreElimination.h"
 #include "llvm/Transforms/Scalar/DivRemPairs.h"
+#include "llvm/Transforms/Scalar/DropArrayBundleOperands.h"
 #include "llvm/Transforms/Scalar/DropUnnecessaryAssumes.h"
 #include "llvm/Transforms/Scalar/EarlyCSE.h"
 #include "llvm/Transforms/Scalar/ExpandMemCmp.h"
@@ -267,6 +268,11 @@ void PassBuilder::invokePipelineEarlySimplificationEPCallbacks(
   for (auto &C : PipelineEarlySimplificationEPCallbacks)
     C(MPM, Level, Phase);
 }
+
+static cl::opt<bool> DropArrayBundlesLate(
+    "drop-array-bundles-late", cl::init(false), cl::Hidden,
+    cl::desc("Keep LoadInst/StoreInst array operand bundles alive through "
+             "LoopFusion and LoopDistribute"));
 
 // Get IR stats with InstCount before/after the optimization pipeline
 static void instructionCountersPass(ModulePassManager &MPM,
@@ -1528,6 +1534,9 @@ PassBuilder::buildModuleOptimizationPipeline(OptimizationLevel Level,
   OptimizePM.addPass(
       createFunctionToLoopPassAdaptor(std::move(LPM), /*UseMemorySSA=*/false));
 
+  if (*PTO.LoopInterchange && !DropArrayBundlesLate)
+    OptimizePM.addPass(DropArrayBundleOperandsPass());
+
   // FIXME: This may not be the right place in the pipeline.
   // We need to have the data to support the right place.
   if (PTO.LoopFusion)
@@ -1538,6 +1547,9 @@ PassBuilder::buildModuleOptimizationPipeline(OptimizationLevel Level,
   // currently only performed for loops marked with the metadata
   // llvm.loop.distribute=true or when -enable-loop-distribute is specified.
   OptimizePM.addPass(LoopDistributePass());
+
+  if (DropArrayBundlesLate)
+    OptimizePM.addPass(DropArrayBundleOperandsPass());
 
   // Populates the VFABI attribute with the scalar-to-vector mappings
   // from the TargetLibraryInfo.

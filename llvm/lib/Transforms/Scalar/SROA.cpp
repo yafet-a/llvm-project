@@ -1138,6 +1138,8 @@ private:
   }
 
   void visitLoadInst(LoadInst &LI) {
+    if (U->getOperandNo() != LoadInst::getPointerOperandIndex())
+      return PI.setAborted(&LI);
     assert((!LI.isSimple() || LI.getType()->isSingleValueType()) &&
            "All simple FCA loads should have been pre-split");
 
@@ -1160,6 +1162,8 @@ private:
   }
 
   void visitStoreInst(StoreInst &SI) {
+    if (U->getOperandNo() >= 2)
+      return PI.setAborted(&SI);
     Value *ValOp = SI.getValueOperand();
     if (ValOp == *U)
       return PI.setEscapedAndAborted(&SI);
@@ -1614,9 +1618,10 @@ static bool isSafePHIToSpeculate(PHINode &PN) {
   Align MaxAlign;
   uint64_t APWidth = DL.getIndexTypeSizeInBits(PN.getType());
   Type *LoadType = nullptr;
-  for (User *U : PN.users()) {
-    LoadInst *LI = dyn_cast<LoadInst>(U);
-    if (!LI || !LI->isSimple())
+  for (Use &U : PN.uses()) {
+    LoadInst *LI = dyn_cast<LoadInst>(U.getUser());
+    if (!LI || !LI->isSimple() ||
+        U.getOperandNo() != LoadInst::getPointerOperandIndex())
       return false;
 
     // For now we only allow loads in the same block as the PHI.  This is
@@ -1878,26 +1883,29 @@ std::optional<RewriteableMemOps>
 SROA::isSafeSelectToSpeculateOrPredicate(SelectInst &SI, bool PreserveCFG) {
   RewriteableMemOps Ops;
 
-  SmallVector<User *> Users;
-  for (User *U : SI.users()) {
-    if (isa<AddrSpaceCastInst>(U))
-      append_range(Users, U->users());
+  SmallVector<Use *> Uses;
+  for (Use &U : SI.uses()) {
+    if (isa<AddrSpaceCastInst>(U.getUser()))
+      for (Use &CastUse : U.getUser()->uses())
+        Uses.push_back(&CastUse);
     else
-      Users.push_back(U);
+      Uses.push_back(&U);
   }
 
-  for (User *U : Users) {
-    if (auto *Store = dyn_cast<StoreInst>(U)) {
+  for (Use *U : Uses) {
+    if (auto *Store = dyn_cast<StoreInst>(U->getUser())) {
       // We don't care about atomicity of stores as they're always predicated.
-      if (Store->isVolatile() || PreserveCFG)
+      if (Store->isVolatile() || PreserveCFG ||
+          U->getOperandNo() != StoreInst::getPointerOperandIndex())
         return {}; // Give up on this `select`.
       Ops.emplace_back(Store);
       continue;
     }
 
-    auto *LI = dyn_cast<LoadInst>(U);
+    auto *LI = dyn_cast<LoadInst>(U->getUser());
 
-    if (!LI || LI->isVolatile())
+    if (!LI || LI->isVolatile() ||
+        U->getOperandNo() != LoadInst::getPointerOperandIndex())
       return {}; // Give up on this `select`.
 
     PossiblySpeculatableLoad Load(LI);
@@ -4353,9 +4361,16 @@ private:
   /// Enqueue all the users of the given instruction for further processing.
   /// This uses a set to de-duplicate users.
   void enqueueUsers(Instruction &I) {
-    for (Use &U : I.uses())
+    for (Use &U : I.uses()) {
+      if (auto *LI = dyn_cast<LoadInst>(U.getUser());
+          LI && U.getOperandNo() != LoadInst::getPointerOperandIndex())
+        continue;
+      if (auto *SI = dyn_cast<StoreInst>(U.getUser());
+          SI && U.getOperandNo() != StoreInst::getPointerOperandIndex())
+        continue;
       if (Visited.insert(U.getUser()).second)
         Queue.push_back(&U);
+    }
   }
 
   // Conservative default is to not rewrite anything.
@@ -4514,6 +4529,8 @@ private:
   };
 
   bool visitLoadInst(LoadInst &LI) {
+    if (U->getOperandNo() != LoadInst::getPointerOperandIndex())
+      return false;
     assert(LI.getPointerOperand() == *U);
     if (!LI.isSimple() || LI.getType()->isSingleValueType())
       return false;
@@ -4586,6 +4603,8 @@ private:
   };
 
   bool visitStoreInst(StoreInst &SI) {
+    if (U->getOperandNo() != StoreInst::getPointerOperandIndex())
+      return false;
     if (!SI.isSimple() || SI.getPointerOperand() != *U)
       return false;
     Value *V = SI.getValueOperand();
@@ -5215,9 +5234,9 @@ bool SROA::presplitLoadsAndStores(AllocaInst &AI, AllocaSlices &AS) {
         // us to be able to arbitrarily pre-split it. The stores must also be
         // simple to avoid changing semantics.
         auto IsLoadSimplyStored = [](LoadInst *LI) {
-          for (User *LU : LI->users()) {
-            auto *SI = dyn_cast<StoreInst>(LU);
-            if (!SI || !SI->isSimple())
+          for (Use &LU : LI->uses()) {
+            auto *SI = dyn_cast<StoreInst>(LU.getUser());
+            if (!SI || !SI->isSimple() || LU.getOperandNo() != 0)
               return false;
           }
           return true;

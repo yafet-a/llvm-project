@@ -456,7 +456,7 @@ bool LLVM::LoadOp::canRewire(const DestructurableMemorySlot &slot,
                              SmallPtrSetImpl<Attribute> &usedIndices,
                              SmallVectorImpl<MemorySlot> &mustBeSafelyUsed,
                              const DataLayout &dataLayout) {
-  if (getVolatile_())
+  if (getVolatile_() || !getOpBundleOperands().empty())
     return false;
 
   // A load always accesses the first element of the destructured slot.
@@ -489,7 +489,7 @@ bool LLVM::StoreOp::canRewire(const DestructurableMemorySlot &slot,
                               SmallPtrSetImpl<Attribute> &usedIndices,
                               SmallVectorImpl<MemorySlot> &mustBeSafelyUsed,
                               const DataLayout &dataLayout) {
-  if (getVolatile_())
+  if (getVolatile_() || !getOpBundleOperands().empty())
     return false;
 
   // Storing the pointer to memory cannot be dealt with.

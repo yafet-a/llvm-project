@@ -3315,6 +3315,30 @@ The following attributes are currently accepted:
     a power of two, the pointer value must be all-zero. Otherwise the behavior is
     undefined.
 
+`"array.extents"(ptr %base, i64 %extent0, ...)`
+:   Valid on `load` and `store` instructions. States the positive signed
+    dimension sizes (`0 <s %extent_k`, fastest-varying first) of the array
+    rooted at `%base` for this access. Like a `getelementptr` array source type
+    (and unlike `dereferenceable`), it describes layout shape without asserting
+    dereferenceability of the whole array or validity of other offsets, and on
+    its own does not assert that subscripts are in range.
+
+`"array.subscripts"(i64 %subscript0, ...)`
+:   Optionally accompanies `"array.extents"` on the same `load` or `store`.
+    Asserts `0 <=s %subscript_k <s %extent_k` (equivalently
+    `%subscript_k <u %extent_k`, since `0 <s %extent_k`) for each dimension
+    (fastest-varying first), and that the accessed pointer equals `%base`
+    offset by linearizing those subscripts with `"array.strides"` (or the
+    contiguous strides implied by `"array.extents"` when omitted). Violating
+    this contract is immediate undefined behavior; dropping these bundles is
+    always a valid refinement.
+
+`"array.strides"(i64 %stride0, ...)`
+:   Optionally accompanies `"array.extents"` on the same `load` or `store` to
+    state descriptor-provided byte strides (fastest-varying first). Consumers
+    requiring a contiguous mixed-radix layout must verify that the strides
+    agree with the extents.
+
 `"cold"()`
 :   Equivalent to {ref}`cold <attr_cold>`.
 

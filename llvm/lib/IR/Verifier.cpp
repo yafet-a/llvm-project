@@ -433,6 +433,8 @@ private:
   void visitInvokeInst(InvokeInst &II);
   void checkGEPOperator(const GEPOperator &GEP);
   void visitGetElementPtrInst(GetElementPtrInst &GEP);
+  template <typename LoadOrStoreT>
+  void verifyLoadStoreOperandBundles(const LoadOrStoreT &MemInst);
   void visitLoadInst(LoadInst &LI);
   void visitStoreInst(StoreInst &SI);
   void verifyDominatesUse(Instruction &I, unsigned i);
@@ -4925,6 +4927,66 @@ void Verifier::checkAtomicMemAccessSize(Type *Ty, const Instruction *I) {
         "atomic memory access' operand must have a power-of-two size", Ty, I);
 }
 
+template <typename LoadOrStoreT>
+void Verifier::verifyLoadStoreOperandBundles(const LoadOrStoreT &MemInst) {
+  if (!MemInst.hasOperandBundles())
+    return;
+  bool SawExtents = false, SawSubscripts = false, SawStrides = false;
+  unsigned Rank = 0;
+  for (unsigned i = 0, e = MemInst.getNumOperandBundles(); i != e; ++i) {
+    OperandBundleUse OBU = MemInst.getOperandBundleAt(i);
+    StringRef Tag = OBU.getTagName();
+    if (Tag == "array.extents") {
+      Check(!SawExtents, "multiple array.extents operand bundles", &MemInst);
+      SawExtents = true;
+      Check(OBU.Inputs.size() >= 2,
+            "array.extents bundle requires base pointer and >= 1 extent",
+            &MemInst);
+      if (OBU.Inputs.size() >= 2) {
+        Check(OBU.Inputs[0]->getType()->isPointerTy(),
+              "array.extents bundle first operand must be a pointer",
+              &MemInst);
+        Rank = OBU.Inputs.size() - 1;
+        for (const Use &U : OBU.Inputs.drop_front(1)) {
+          Check(U->getType()->isIntegerTy(),
+                "array.extents bundle extents must be integers", &MemInst);
+          if (auto *CI = dyn_cast<ConstantInt>(U.get()))
+            Check(CI->getValue().isStrictlyPositive(),
+                  "array.extents constant extent must be positive", &MemInst);
+        }
+      }
+    } else if (Tag == "array.subscripts") {
+      Check(!SawSubscripts, "multiple array.subscripts operand bundles",
+            &MemInst);
+      SawSubscripts = true;
+      for (const Use &U : OBU.Inputs)
+        Check(U->getType()->isIntegerTy(),
+              "array.subscripts bundle operands must be integers", &MemInst);
+    } else if (Tag == "array.strides") {
+      Check(!SawStrides, "multiple array.strides operand bundles", &MemInst);
+      SawStrides = true;
+      for (const Use &U : OBU.Inputs)
+        Check(U->getType()->isIntegerTy(),
+              "array.strides bundle operands must be integers", &MemInst);
+    } else {
+      CheckFailed("unsupported operand bundle tag on load/store", &MemInst);
+    }
+  }
+  if (SawSubscripts || SawStrides) {
+    Check(SawExtents,
+          "array.subscripts/array.strides require an array.extents bundle",
+          &MemInst);
+    if (SawExtents) {
+      if (auto Sub = MemInst.getOperandBundle("array.subscripts"))
+        Check(Sub->Inputs.size() == Rank,
+              "array.subscripts rank must match array.extents", &MemInst);
+      if (auto Str = MemInst.getOperandBundle("array.strides"))
+        Check(Str->Inputs.size() == Rank,
+              "array.strides rank must match array.extents", &MemInst);
+    }
+  }
+}
+
 void Verifier::visitLoadInst(LoadInst &LI) {
   auto *PTy = dyn_cast<PointerType>(LI.getOperand(0)->getType());
   Check(PTy, "Load operand must be a pointer.", &LI);
@@ -4963,6 +5025,8 @@ void Verifier::visitLoadInst(LoadInst &LI) {
     Check(LI.getSyncScopeID() == SyncScope::System,
           "Non-atomic load cannot have SynchronizationScope specified", &LI);
   }
+
+  verifyLoadStoreOperandBundles(LI);
 
   visitInstruction(LI);
 }
@@ -5005,6 +5069,7 @@ void Verifier::visitStoreInst(StoreInst &SI) {
     Check(SI.getSyncScopeID() == SyncScope::System,
           "Non-atomic store cannot have SynchronizationScope specified", &SI);
   }
+  verifyLoadStoreOperandBundles(SI);
   visitInstruction(SI);
 }
 

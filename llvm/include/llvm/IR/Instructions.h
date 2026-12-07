@@ -199,8 +199,10 @@ class LoadInst : public UnaryInstruction {
   using AlignmentField = AlignmentBitfieldElementT<VolatileField::NextBit>;
   using OrderingField = AtomicOrderingBitfieldElementT<AlignmentField::NextBit>;
   using ElementWiseField = BoolBitfieldElementT<OrderingField::NextBit>;
+  using BundlesDroppedField = BoolBitfieldElementT<ElementWiseField::NextBit>;
   static_assert(Bitfield::areContiguous<VolatileField, AlignmentField,
-                                        OrderingField, ElementWiseField>(),
+                                        OrderingField, ElementWiseField,
+                                        BundlesDroppedField>(),
                 "Bitfields must be contiguous");
 
   void AssertOK();
@@ -225,6 +227,77 @@ public:
   LLVM_ABI LoadInst(Type *Ty, Value *Ptr, const Twine &NameStr,
                     const LoadStoreInstProperties &Props,
                     InsertPosition InsertBefore = nullptr);
+
+  /// Allocate a LoadInst with optional operand bundles.
+  LLVM_ABI static LoadInst *
+  CreateWithBundles(Type *Ty, Value *Ptr, ArrayRef<OperandBundleDef> Bundles,
+                    const Twine &NameStr, const LoadStoreInstProperties &Props,
+                    InsertPosition InsertBefore = nullptr);
+
+  LLVM_ABI LoadInst *cloneWithoutOperandBundles() const;
+  LLVM_ABI void dropOperandBundles();
+  LLVM_ABI bool hasIdenticalOperandBundles(const LoadInst &Other) const;
+
+  bool hasOperandBundles() const { return getNumOperandBundles() != 0; }
+  unsigned getNumOperandBundles() const {
+    if (getSubclassData<BundlesDroppedField>())
+      return 0;
+    return bundle_op_info_end() - bundle_op_info_begin();
+  }
+  OperandBundleUse getOperandBundleAt(unsigned Index) const {
+    assert(Index < getNumOperandBundles() && "Index out of bounds!");
+    const auto &BOI = *(bundle_op_info_begin() + Index);
+    const auto *Begin = op_begin();
+    return OperandBundleUse(BOI.Tag,
+                            ArrayRef<Use>(Begin + BOI.Begin, Begin + BOI.End));
+  }
+  std::optional<OperandBundleUse> getOperandBundle(StringRef Name) const {
+    for (unsigned i = 0, e = getNumOperandBundles(); i != e; ++i) {
+      OperandBundleUse U = getOperandBundleAt(i);
+      if (U.getTagName() == Name)
+        return U;
+    }
+    return std::nullopt;
+  }
+  std::optional<OperandBundleUse> getOperandBundle(uint32_t ID) const {
+    for (unsigned i = 0, e = getNumOperandBundles(); i != e; ++i) {
+      OperandBundleUse U = getOperandBundleAt(i);
+      if (U.getTagID() == ID)
+        return U;
+    }
+    return std::nullopt;
+  }
+  void getOperandBundlesAsDefs(SmallVectorImpl<OperandBundleDef> &Defs) const {
+    for (unsigned i = 0, e = getNumOperandBundles(); i != e; ++i)
+      Defs.emplace_back(getOperandBundleAt(i));
+  }
+
+private:
+  LoadInst(Type *Ty, Value *Ptr, ArrayRef<OperandBundleDef> Bundles,
+           AllocInfo AI, const Twine &NameStr,
+           const LoadStoreInstProperties &Props, InsertPosition InsertBefore);
+  void *operator new(size_t S, IntrusiveOperandsAndDescriptorAllocMarker M) {
+    return User::operator new(S, M);
+  }
+  CallBase::BundleOpInfo *bundle_op_info_begin() {
+    if (!Value::HasDescriptor)
+      return nullptr;
+    return reinterpret_cast<CallBase::BundleOpInfo *>(getDescriptor().begin());
+  }
+  const CallBase::BundleOpInfo *bundle_op_info_begin() const {
+    return const_cast<LoadInst *>(this)->bundle_op_info_begin();
+  }
+  CallBase::BundleOpInfo *bundle_op_info_end() {
+    if (!Value::HasDescriptor)
+      return nullptr;
+    return reinterpret_cast<CallBase::BundleOpInfo *>(getDescriptor().end());
+  }
+  const CallBase::BundleOpInfo *bundle_op_info_end() const {
+    return const_cast<LoadInst *>(this)->bundle_op_info_end();
+  }
+
+public:
+  using UnaryInstruction::operator new;
 
   /// Return true if this is a load from a volatile memory location.
   bool isVolatile() const { return getSubclassData<VolatileField>(); }
@@ -340,8 +413,10 @@ class StoreInst : public Instruction {
   using AlignmentField = AlignmentBitfieldElementT<VolatileField::NextBit>;
   using OrderingField = AtomicOrderingBitfieldElementT<AlignmentField::NextBit>;
   using ElementWiseField = BoolBitfieldElementT<OrderingField::NextBit>;
+  using BundlesDroppedField = BoolBitfieldElementT<ElementWiseField::NextBit>;
   static_assert(Bitfield::areContiguous<VolatileField, AlignmentField,
-                                        OrderingField, ElementWiseField>(),
+                                        OrderingField, ElementWiseField,
+                                        BundlesDroppedField>(),
                 "Bitfields must be contiguous");
 
   void AssertOK();
@@ -368,9 +443,79 @@ public:
                      const LoadStoreInstProperties &Props,
                      InsertPosition InsertBefore = nullptr);
 
+  /// Allocate a StoreInst with optional operand bundles.
+  LLVM_ABI static StoreInst *
+  CreateWithBundles(Value *Val, Value *Ptr, ArrayRef<OperandBundleDef> Bundles,
+                    const LoadStoreInstProperties &Props,
+                    InsertPosition InsertBefore = nullptr);
+
+  LLVM_ABI StoreInst *cloneWithoutOperandBundles() const;
+  LLVM_ABI void dropOperandBundles();
+  LLVM_ABI bool hasIdenticalOperandBundles(const StoreInst &Other) const;
+
+  bool hasOperandBundles() const { return getNumOperandBundles() != 0; }
+  unsigned getNumOperandBundles() const {
+    if (getSubclassData<BundlesDroppedField>())
+      return 0;
+    return bundle_op_info_end() - bundle_op_info_begin();
+  }
+  OperandBundleUse getOperandBundleAt(unsigned Index) const {
+    assert(Index < getNumOperandBundles() && "Index out of bounds!");
+    const auto &BOI = *(bundle_op_info_begin() + Index);
+    const auto *Begin = op_begin();
+    return OperandBundleUse(BOI.Tag,
+                            ArrayRef<Use>(Begin + BOI.Begin, Begin + BOI.End));
+  }
+  std::optional<OperandBundleUse> getOperandBundle(StringRef Name) const {
+    for (unsigned i = 0, e = getNumOperandBundles(); i != e; ++i) {
+      OperandBundleUse U = getOperandBundleAt(i);
+      if (U.getTagName() == Name)
+        return U;
+    }
+    return std::nullopt;
+  }
+  std::optional<OperandBundleUse> getOperandBundle(uint32_t ID) const {
+    for (unsigned i = 0, e = getNumOperandBundles(); i != e; ++i) {
+      OperandBundleUse U = getOperandBundleAt(i);
+      if (U.getTagID() == ID)
+        return U;
+    }
+    return std::nullopt;
+  }
+  void getOperandBundlesAsDefs(SmallVectorImpl<OperandBundleDef> &Defs) const {
+    for (unsigned i = 0, e = getNumOperandBundles(); i != e; ++i)
+      Defs.emplace_back(getOperandBundleAt(i));
+  }
+
+private:
+  StoreInst(Value *Val, Value *Ptr, ArrayRef<OperandBundleDef> Bundles,
+            AllocInfo AI, const LoadStoreInstProperties &Props,
+            InsertPosition InsertBefore);
+  void *operator new(size_t S, IntrusiveOperandsAndDescriptorAllocMarker M) {
+    return User::operator new(S, M);
+  }
+  CallBase::BundleOpInfo *bundle_op_info_begin() {
+    if (!Value::HasDescriptor)
+      return nullptr;
+    return reinterpret_cast<CallBase::BundleOpInfo *>(getDescriptor().begin());
+  }
+  const CallBase::BundleOpInfo *bundle_op_info_begin() const {
+    return const_cast<StoreInst *>(this)->bundle_op_info_begin();
+  }
+  CallBase::BundleOpInfo *bundle_op_info_end() {
+    if (!Value::HasDescriptor)
+      return nullptr;
+    return reinterpret_cast<CallBase::BundleOpInfo *>(getDescriptor().end());
+  }
+  const CallBase::BundleOpInfo *bundle_op_info_end() const {
+    return const_cast<StoreInst *>(this)->bundle_op_info_end();
+  }
+
+public:
+
   // allocate space for exactly two operands
   void *operator new(size_t S) { return User::operator new(S, AllocMarker); }
-  void operator delete(void *Ptr) { User::operator delete(Ptr, AllocMarker); }
+  void operator delete(void *Ptr) { User::operator delete(Ptr); }
 
   /// Return true if this is a store to a volatile memory location.
   bool isVolatile() const { return getSubclassData<VolatileField>(); }
@@ -483,8 +628,7 @@ private:
 };
 
 template <>
-struct OperandTraits<StoreInst> : public FixedNumOperandTraits<StoreInst, 2> {
-};
+struct OperandTraits<StoreInst> : public VariadicOperandTraits<StoreInst> {};
 
 DEFINE_TRANSPARENT_OPERAND_ACCESSORS(StoreInst, Value)
 

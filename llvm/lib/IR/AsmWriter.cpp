@@ -2997,6 +2997,10 @@ public:
   void writeOperand(const Value *Op, bool PrintType);
   void writeParamOperand(const Value *Operand, AttributeSet Attrs);
   void writeOperandBundles(const CallBase *Call);
+  void writeOperandBundles(const LoadInst *LI);
+  void writeOperandBundles(const StoreInst *SI);
+  template <typename BundleUserT>
+  void writeOperandBundlesImpl(const BundleUserT *BUOwner);
   void writeSyncScope(const LLVMContext &Context,
                       SyncScope::ID SSID);
   void writeAtomic(const LLVMContext &Context,
@@ -3159,15 +3163,16 @@ void AssemblyWriter::writeParamOperand(const Value *Operand,
   writeAsOperandInternal(Out, Operand, WriterCtx);
 }
 
-void AssemblyWriter::writeOperandBundles(const CallBase *Call) {
-  if (!Call->hasOperandBundles())
+template <typename BundleUserT>
+void AssemblyWriter::writeOperandBundlesImpl(const BundleUserT *BUOwner) {
+  if (!BUOwner->hasOperandBundles())
     return;
 
   Out << " [ ";
 
   ListSeparator LS;
-  for (unsigned i = 0, e = Call->getNumOperandBundles(); i != e; ++i) {
-    OperandBundleUse BU = Call->getOperandBundleAt(i);
+  for (unsigned i = 0, e = BUOwner->getNumOperandBundles(); i != e; ++i) {
+    OperandBundleUse BU = BUOwner->getOperandBundleAt(i);
 
     Out << LS << '"';
     printEscapedString(BU.getTagName(), Out);
@@ -3189,6 +3194,18 @@ void AssemblyWriter::writeOperandBundles(const CallBase *Call) {
   }
 
   Out << " ]";
+}
+
+void AssemblyWriter::writeOperandBundles(const CallBase *Call) {
+  writeOperandBundlesImpl(Call);
+}
+
+void AssemblyWriter::writeOperandBundles(const LoadInst *LI) {
+  writeOperandBundlesImpl(LI);
+}
+
+void AssemblyWriter::writeOperandBundles(const StoreInst *SI) {
+  writeOperandBundlesImpl(SI);
 }
 
 void AssemblyWriter::printModule(const Module *M) {
@@ -4936,7 +4953,7 @@ void AssemblyWriter::printInstruction(const Instruction &I) {
         isa<ReturnInst>(I) || isa<AtomicCmpXchgInst>(I) ||
         isa<AtomicRMWInst>(I)) {
       PrintAllTypes = true;
-    } else {
+    } else if (!isa<LoadInst>(I)) {
       for (unsigned i = 1, E = I.getNumOperands(); i != E; ++i) {
         Operand = I.getOperand(i);
         // note that Operand shouldn't be null, but the test helps make dump()
@@ -4955,9 +4972,12 @@ void AssemblyWriter::printInstruction(const Instruction &I) {
 
     Out << ' ';
     ListSeparator LS;
-    for (const Value *Op : I.operands()) {
+    unsigned NumPrintedOps = isa<LoadInst>(I)    ? 1u
+                             : isa<StoreInst>(I) ? 2u
+                                                 : I.getNumOperands();
+    for (unsigned i = 0; i != NumPrintedOps; ++i) {
       Out << LS;
-      writeOperand(Op, PrintAllTypes);
+      writeOperand(I.getOperand(i), PrintAllTypes);
     }
   }
 
@@ -4967,11 +4987,13 @@ void AssemblyWriter::printInstruction(const Instruction &I) {
       writeAtomic(LI->getContext(), LI->getOrdering(), LI->getSyncScopeID());
     if (MaybeAlign A = LI->getAlign())
       Out << ", align " << A->value();
+    writeOperandBundles(LI);
   } else if (const auto *SI = dyn_cast<StoreInst>(&I)) {
     if (SI->isAtomic())
       writeAtomic(SI->getContext(), SI->getOrdering(), SI->getSyncScopeID());
     if (MaybeAlign A = SI->getAlign())
       Out << ", align " << A->value();
+    writeOperandBundles(SI);
   } else if (const auto *CXI = dyn_cast<AtomicCmpXchgInst>(&I)) {
     writeAtomicCmpXchg(CXI->getContext(), CXI->getSuccessOrdering(),
                        CXI->getFailureOrdering(), CXI->getSyncScopeID());

@@ -3892,7 +3892,8 @@ isAllocSiteRemovable(Instruction *AI, SmallVectorImpl<Instruction *> &Users,
 
       case Instruction::Store: {
         StoreInst *SI = cast<StoreInst>(I);
-        if (SI->isVolatile() || SI->getPointerOperand() != PI)
+        if (SI->isVolatile() || SI->getPointerOperand() != PI ||
+            SI->hasOperandBundles())
           return std::nullopt;
         if (isRefSet(Access))
           return std::nullopt;
@@ -3903,7 +3904,8 @@ isAllocSiteRemovable(Instruction *AI, SmallVectorImpl<Instruction *> &Users,
 
       case Instruction::Load: {
         LoadInst *LI = cast<LoadInst>(I);
-        if (LI->isVolatile() || LI->getPointerOperand() != PI)
+        if (LI->isVolatile() || LI->getPointerOperand() != PI ||
+            LI->hasOperandBundles())
           return std::nullopt;
         if (isModSet(Access))
           return std::nullopt;

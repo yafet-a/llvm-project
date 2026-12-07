@@ -87,6 +87,11 @@ struct FIRToLLVMPassOptions {
   // malloc -> malloc_unified. Lets a runtime name its entry points otherwise.
   std::string unifiedHeapAllocSuffix = "_unified";
   std::string managedHeapAllocSuffix = "_managed";
+
+  // State the extents of an array, through array.extents operand bundles on
+  // loads and stores whose subscripts must stay within them.
+  bool emitArrayExtents = false;
+  void *arrayBundleMap = nullptr;
 };
 
 /// Convert FIR to the LLVM IR dialect with default options.

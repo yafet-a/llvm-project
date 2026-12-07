@@ -45,6 +45,10 @@ extern llvm::cl::opt<bool> ignoreMissingTypeDescriptors;
 /// differs from most compilers).
 extern llvm::cl::opt<bool> skipExternalRttiDefinition;
 
+/// Emit array.extents/subscripts/strides operand bundles on loads and stores
+/// at higher optimization levels.
+extern llvm::cl::opt<bool> enableArrayExtentsAssumption;
+
 /// Default optimization level used to create Flang pass pipeline is O0.
 extern llvm::OptimizationLevel defaultOptLevel;
 

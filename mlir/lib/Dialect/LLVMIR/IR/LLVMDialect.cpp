@@ -919,10 +919,16 @@ verifyAtomicMemOp(OpTy memOp, Type valueType,
   return success();
 }
 
+template <typename OpType>
+static LogicalResult verifyOperandBundles(OpType &op);
+
 LogicalResult LoadOp::verify() {
   Type valueType = getResult().getType();
-  return verifyAtomicMemOp(*this, valueType,
-                           {AtomicOrdering::release, AtomicOrdering::acq_rel});
+  if (failed(verifyAtomicMemOp(*this, valueType,
+                               {AtomicOrdering::release,
+                                AtomicOrdering::acq_rel})))
+    return failure();
+  return verifyOperandBundles(*this);
 }
 
 void LoadOp::build(OpBuilder &builder, OperationState &state, Type type,
@@ -937,7 +943,8 @@ void LoadOp::build(OpBuilder &builder, OperationState &state, Type type,
         /*dereferenceable=*/nullptr, isNoundef, /*range=*/nullptr,
         /*access_groups=*/nullptr,
         /*alias_scopes=*/nullptr, /*noalias_scopes=*/nullptr,
-        /*tbaa=*/nullptr);
+        /*tbaa=*/nullptr, /*op_bundle_operands=*/{},
+        /*op_bundle_tags=*/ArrayAttr{});
 }
 
 //===----------------------------------------------------------------------===//
@@ -962,8 +969,11 @@ void StoreOp::getEffects(
 
 LogicalResult StoreOp::verify() {
   Type valueType = getValue().getType();
-  return verifyAtomicMemOp(*this, valueType,
-                           {AtomicOrdering::acquire, AtomicOrdering::acq_rel});
+  if (failed(verifyAtomicMemOp(*this, valueType,
+                               {AtomicOrdering::acquire,
+                                AtomicOrdering::acq_rel})))
+    return failure();
+  return verifyOperandBundles(*this);
 }
 
 void StoreOp::build(OpBuilder &builder, OperationState &state, Value value,
@@ -975,7 +985,8 @@ void StoreOp::build(OpBuilder &builder, OperationState &state, Value value,
         isNonTemporal, isInvariantGroup, ordering,
         syncscope.empty() ? nullptr : builder.getStringAttr(syncscope),
         /*access_groups=*/nullptr,
-        /*alias_scopes=*/nullptr, /*noalias_scopes=*/nullptr, /*tbaa=*/nullptr);
+        /*alias_scopes=*/nullptr, /*noalias_scopes=*/nullptr, /*tbaa=*/nullptr,
+        /*op_bundle_operands=*/{}, /*op_bundle_tags=*/ArrayAttr{});
 }
 
 //===----------------------------------------------------------------------===//

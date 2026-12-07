@@ -25,6 +25,13 @@ class Instruction;
 class ScalarEvolution;
 class SCEV;
 
+/// Describes whether Sizes includes every declared dimension or omits an
+/// unknown outermost dimension inferred from a flattened access.
+enum class DelinearizationShapeKind {
+  UnknownOuterDimension,
+  Complete,
+};
+
 /// Compute the array dimensions Sizes from the set of Terms extracted from
 /// the memory access function of this SCEVAddRecExpr (second step of
 /// delinearization).
@@ -130,24 +137,48 @@ LLVM_ABI bool findFixedSizeArrayDimensions(ScalarEvolution &SE,
 /// 1. Compute the array size
 /// 2. Compute the access function: same as normal delinearization
 ///
-/// Different from the normal delinearization, this function assumes that NO
-/// terms exist in the \p Expr. In other words, it assumes that the all step
-/// values are constant.
+/// If \p CtxI is provided and an array contract describes that access, its
+/// shape is used directly and symbolic step values are supported. Otherwise,
+/// this function assumes that NO terms exist in the \p Expr. In other words, it
+/// assumes that the all step values are constant.
+///
+/// \p ShapeKind reports whether all dimensions came from a stated shape or
+/// whether the outermost dimension remains unknown.
+/// \p InRangeSubscripts receives the contract's subscripts if one was used.
 ///
 /// This function is intended to replace getIndexExpressionsFromGEP. They rely
 /// on the GEP source element type so that will be removed in the future.
-LLVM_ABI bool
-delinearizeFixedSizeArray(ScalarEvolution &SE, const SCEV *Expr,
-                          SmallVectorImpl<const SCEV *> &Subscripts,
-                          SmallVectorImpl<const SCEV *> &Sizes,
-                          const SCEV *ElementSize);
+LLVM_ABI bool delinearizeFixedSizeArray(
+    ScalarEvolution &SE, const SCEV *Expr,
+    SmallVectorImpl<const SCEV *> &Subscripts,
+    SmallVectorImpl<const SCEV *> &Sizes, const SCEV *ElementSize,
+    DelinearizationShapeKind &ShapeKind, const Instruction *CtxI = nullptr,
+    SmallVectorImpl<const SCEV *> *InRangeSubscripts = nullptr);
+
+/// Return whether an array contract on \p CtxI matches the recovered
+/// \p Sizes and \p Subscripts. If so, \p InRangeSubscripts receives the
+/// contract's subscripts.
+LLVM_ABI bool arrayExtentsDescribeDelinearization(ScalarEvolution &SE,
+                                                  const SCEV *Expr,
+                                                  ArrayRef<const SCEV *> Sizes,
+                                                  ArrayRef<const SCEV *>
+                                                      Subscripts,
+                                                  const SCEV *ElementSize,
+                                                  const Instruction *CtxI,
+                                                  SmallVectorImpl<const SCEV *>
+                                                      &InRangeSubscripts);
 
 /// Check that each subscript in \p Subscripts is within the corresponding size
 /// in \p Sizes. For the outermost dimension, the subscript being negative is
-/// allowed.
+/// allowed when \p ShapeKind says its size is unknown. Checks are skipped when
+/// \p Subscripts equal \p InRangeSubscripts from an array contract on \p CtxI.
 LLVM_ABI bool validateDelinearizationResult(ScalarEvolution &SE,
                                             ArrayRef<const SCEV *> Sizes,
-                                            ArrayRef<const SCEV *> Subscripts);
+                                            ArrayRef<const SCEV *> Subscripts,
+                                            DelinearizationShapeKind ShapeKind,
+                                            const Instruction *CtxI = nullptr,
+                                            ArrayRef<const SCEV *>
+                                                InRangeSubscripts = {});
 
 /// Gathers the individual index expressions from a GEP instruction.
 ///

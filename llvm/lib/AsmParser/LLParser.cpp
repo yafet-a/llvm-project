@@ -9168,11 +9168,13 @@ int LLParser::parseLoad(Instruction *&Inst, PerFunctionState &PFS) {
 
   Type *Ty;
   LocTy ExplicitTypeLoc = Lex.getLoc();
+  SmallVector<OperandBundleDef, 2> BundleList;
   if (parseType(Ty) ||
       parseToken(lltok::comma, "expected comma after load's type") ||
       parseTypeAndValue(Val, Loc, PFS) ||
       parseScopeAndOrdering(isAtomic, SSID, Ordering) ||
-      parseOptionalCommaAlign(Alignment, AteExtraComma))
+      parseOptionalCommaAlign(Alignment, AteExtraComma) ||
+      (!AteExtraComma && parseOptionalOperandBundles(BundleList, PFS)))
     return true;
 
   if (!Val->getType()->isPointerTy() || !Ty->isFirstClassType())
@@ -9199,10 +9201,11 @@ int LLParser::parseLoad(Instruction *&Inst, PerFunctionState &PFS) {
     return error(ExplicitTypeLoc, "loading unsized types is not allowed");
   if (!Alignment)
     Alignment = M->getDataLayout().getABITypeAlign(Ty);
-  Inst = new LoadInst(Ty, Val, "",
-                      LoadStoreInstProperties{isVolatile, *Alignment, Ordering,
-                                              SSID, IsElementwise},
-                      /*InsertBefore=*/nullptr);
+  Inst = LoadInst::CreateWithBundles(
+      Ty, Val, BundleList, "",
+      LoadStoreInstProperties{isVolatile, *Alignment, Ordering, SSID,
+                              IsElementwise},
+      /*InsertBefore=*/nullptr);
   return AteExtraComma ? InstExtraComma : InstNormal;
 }
 
@@ -9237,11 +9240,13 @@ int LLParser::parseStore(Instruction *&Inst, PerFunctionState &PFS) {
     Lex.Lex();
   }
 
+  SmallVector<OperandBundleDef, 2> BundleList;
   if (parseTypeAndValue(Val, Loc, PFS) ||
       parseToken(lltok::comma, "expected ',' after store operand") ||
       parseTypeAndValue(Ptr, PtrLoc, PFS) ||
       parseScopeAndOrdering(isAtomic, SSID, Ordering) ||
-      parseOptionalCommaAlign(Alignment, AteExtraComma))
+      parseOptionalCommaAlign(Alignment, AteExtraComma) ||
+      (!AteExtraComma && parseOptionalOperandBundles(BundleList, PFS)))
     return true;
 
   if (!Ptr->getType()->isPointerTy())
@@ -9270,10 +9275,11 @@ int LLParser::parseStore(Instruction *&Inst, PerFunctionState &PFS) {
   if (!Alignment)
     Alignment = M->getDataLayout().getABITypeAlign(Val->getType());
 
-  Inst = new StoreInst(Val, Ptr,
-                       LoadStoreInstProperties{isVolatile, *Alignment, Ordering,
-                                               SSID, IsElementwise},
-                       /*InsertBefore=*/nullptr);
+  Inst = StoreInst::CreateWithBundles(
+      Val, Ptr, BundleList,
+      LoadStoreInstProperties{isVolatile, *Alignment, Ordering, SSID,
+                              IsElementwise},
+      /*InsertBefore=*/nullptr);
   return AteExtraComma ? InstExtraComma : InstNormal;
 }
 

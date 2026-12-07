@@ -6573,7 +6573,17 @@ Error BitcodeReader::parseFunctionBody(Function *F) {
         return error("load of unsized type");
       if (!Align)
         Align = TheModule->getDataLayout().getABITypeAlign(Ty);
-      I = new LoadInst(Ty, Op, "", Record[OpNum + 1], *Align);
+      if (!OperandBundles.empty()) {
+        UpgradeOperandBundles(OperandBundles);
+        I = LoadInst::CreateWithBundles(
+            Ty, Op, OperandBundles, "",
+            LoadStoreInstProperties{/*IsVolatile=*/Record[OpNum + 1] != 0,
+                                    *Align, AtomicOrdering::NotAtomic,
+                                    SyncScope::System, false});
+        OperandBundles.clear();
+      } else {
+        I = new LoadInst(Ty, Op, "", Record[OpNum + 1], *Align);
+      }
       InstructionList.push_back(I);
       break;
     }
@@ -6620,11 +6630,20 @@ Error BitcodeReader::parseFunctionBody(Function *F) {
         return Err;
       if (!Align)
         return error("Alignment missing from atomic load");
-      I = new LoadInst(
-          Ty, Op, "",
-          LoadStoreInstProperties{/*IsVolatile=*/Record[OpNum + 1] != 0, *Align,
-                                  Ordering, SSID, IsElementwise},
-          /*InsertBefore=*/nullptr);
+      if (!OperandBundles.empty()) {
+        UpgradeOperandBundles(OperandBundles);
+        I = LoadInst::CreateWithBundles(
+            Ty, Op, OperandBundles, "",
+            LoadStoreInstProperties{/*IsVolatile=*/Record[OpNum + 1] != 0,
+                                    *Align, Ordering, SSID, IsElementwise});
+        OperandBundles.clear();
+      } else {
+        I = new LoadInst(
+            Ty, Op, "",
+            LoadStoreInstProperties{/*IsVolatile=*/Record[OpNum + 1] != 0,
+                                    *Align, Ordering, SSID, IsElementwise},
+            /*InsertBefore=*/nullptr);
+      }
       InstructionList.push_back(I);
       break;
     }
@@ -6658,7 +6677,17 @@ Error BitcodeReader::parseFunctionBody(Function *F) {
         return error("store of unsized type");
       if (!Align)
         Align = TheModule->getDataLayout().getABITypeAlign(Val->getType());
-      I = new StoreInst(Val, Ptr, Record[OpNum + 1], *Align);
+      if (!OperandBundles.empty()) {
+        UpgradeOperandBundles(OperandBundles);
+        I = StoreInst::CreateWithBundles(
+            Val, Ptr, OperandBundles,
+            LoadStoreInstProperties{/*IsVolatile=*/Record[OpNum + 1] != 0,
+                                    *Align, AtomicOrdering::NotAtomic,
+                                    SyncScope::System, false});
+        OperandBundles.clear();
+      } else {
+        I = new StoreInst(Val, Ptr, Record[OpNum + 1], *Align);
+      }
       InstructionList.push_back(I);
       break;
     }
@@ -6704,11 +6733,20 @@ Error BitcodeReader::parseFunctionBody(Function *F) {
 
       bool IsElementwise = Record.size() > OpNum + 4 && Record[OpNum + 4];
 
-      I = new StoreInst(
-          Val, Ptr,
-          LoadStoreInstProperties{/*IsVolatile=*/Record[OpNum + 1] != 0, *Align,
-                                  Ordering, SSID, IsElementwise},
-          /*InsertBefore=*/nullptr);
+      if (!OperandBundles.empty()) {
+        UpgradeOperandBundles(OperandBundles);
+        I = StoreInst::CreateWithBundles(
+            Val, Ptr, OperandBundles,
+            LoadStoreInstProperties{/*IsVolatile=*/Record[OpNum + 1] != 0,
+                                    *Align, Ordering, SSID, IsElementwise});
+        OperandBundles.clear();
+      } else {
+        I = new StoreInst(
+            Val, Ptr,
+            LoadStoreInstProperties{/*IsVolatile=*/Record[OpNum + 1] != 0,
+                                    *Align, Ordering, SSID, IsElementwise},
+            /*InsertBefore=*/nullptr);
+      }
       InstructionList.push_back(I);
       break;
     }

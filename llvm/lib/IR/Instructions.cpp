@@ -1379,6 +1379,92 @@ LoadInst::LoadInst(Type *Ty, Value *Ptr, const Twine &Name, bool isVolatile,
   setName(Name);
 }
 
+static unsigned countLoadStoreBundleInputs(ArrayRef<OperandBundleDef> Bundles) {
+  unsigned Total = 0;
+  for (const auto &B : Bundles)
+    Total += B.input_size();
+  return Total;
+}
+
+static void populateLoadStoreBundles(User *U, ArrayRef<OperandBundleDef> Bundles,
+                                     unsigned BeginIndex,
+                                     CallBase::BundleOpInfo *BOIBegin) {
+  auto It = U->op_begin() + BeginIndex;
+  for (const auto &B : Bundles)
+    It = std::copy(B.input_begin(), B.input_end(), It);
+  auto *ContextImpl = U->getContext().pImpl;
+  unsigned CurrentIndex = BeginIndex;
+  for (unsigned i = 0, e = Bundles.size(); i != e; ++i) {
+    BOIBegin[i].Tag = ContextImpl->getOrInsertBundleTag(Bundles[i].getTag());
+    BOIBegin[i].Begin = CurrentIndex;
+    BOIBegin[i].End = CurrentIndex + Bundles[i].input_size();
+    CurrentIndex = BOIBegin[i].End;
+  }
+}
+
+LoadInst::LoadInst(Type *Ty, Value *Ptr, ArrayRef<OperandBundleDef> Bundles,
+                   AllocInfo AI, const Twine &Name,
+                   const LoadStoreInstProperties &Props,
+                   InsertPosition InsertBef)
+    : UnaryInstruction(Ty, Load, Ptr, AI, InsertBef) {
+  populateLoadStoreBundles(this, Bundles, /*BeginIndex=*/1,
+                           bundle_op_info_begin());
+  setProperties(Props);
+  AssertOK();
+  setName(Name);
+}
+
+LoadInst *LoadInst::CreateWithBundles(Type *Ty, Value *Ptr,
+                                      ArrayRef<OperandBundleDef> Bundles,
+                                      const Twine &NameStr,
+                                      const LoadStoreInstProperties &Props,
+                                      InsertPosition InsertBefore) {
+  if (Bundles.empty())
+    return new LoadInst(Ty, Ptr, NameStr, Props, InsertBefore);
+  unsigned TotalOps = 1 + countLoadStoreBundleInputs(Bundles);
+  unsigned DescBytes = Bundles.size() * sizeof(CallBase::BundleOpInfo);
+  IntrusiveOperandsAndDescriptorAllocMarker Marker{TotalOps, DescBytes};
+  return new (Marker)
+      LoadInst(Ty, Ptr, Bundles, Marker, NameStr, Props, InsertBefore);
+}
+
+LoadInst *LoadInst::cloneWithoutOperandBundles() const {
+  auto *NewLI = new LoadInst(getType(), getOperand(0), Twine(),
+                             getProperties(), /*InsertBefore=*/nullptr);
+  NewLI->copyMetadata(*this);
+  return NewLI;
+}
+
+template <typename LoadOrStoreT>
+static bool hasIdenticalLoadStoreBundles(const LoadOrStoreT &A,
+                                         const LoadOrStoreT &B) {
+  unsigned Num = A.getNumOperandBundles();
+  if (Num != B.getNumOperandBundles())
+    return false;
+  for (unsigned i = 0; i != Num; ++i) {
+    OperandBundleUse BA = A.getOperandBundleAt(i);
+    OperandBundleUse BB = B.getOperandBundleAt(i);
+    if (BA.getTagID() != BB.getTagID() || BA.Inputs.size() != BB.Inputs.size())
+      return false;
+    for (unsigned j = 0, e = BA.Inputs.size(); j != e; ++j)
+      if (BA.Inputs[j].get() != BB.Inputs[j].get())
+        return false;
+  }
+  return true;
+}
+
+void LoadInst::dropOperandBundles() {
+  if (!hasOperandBundles())
+    return;
+  setSubclassData<BundlesDroppedField>(true);
+  for (unsigned i = 1, e = getNumOperands(); i != e; ++i)
+    setOperand(i, PoisonValue::get(getOperand(i)->getType()));
+}
+
+bool LoadInst::hasIdenticalOperandBundles(const LoadInst &Other) const {
+  return hasIdenticalLoadStoreBundles(*this, Other);
+}
+
 //===----------------------------------------------------------------------===//
 //                           StoreInst Implementation
 //===----------------------------------------------------------------------===//
@@ -1422,6 +1508,50 @@ StoreInst::StoreInst(Value *val, Value *addr, bool isVolatile, Align Align,
   setAlignment(Align);
   setAtomic(Order, SSID);
   AssertOK();
+}
+
+StoreInst::StoreInst(Value *Val, Value *Ptr, ArrayRef<OperandBundleDef> Bundles,
+                     AllocInfo AI, const LoadStoreInstProperties &Props,
+                     InsertPosition InsertBefore)
+    : Instruction(Type::getVoidTy(Val->getContext()), Store, AI, InsertBefore) {
+  Op<0>() = Val;
+  Op<1>() = Ptr;
+  populateLoadStoreBundles(this, Bundles, /*BeginIndex=*/2,
+                           bundle_op_info_begin());
+  setProperties(Props);
+  AssertOK();
+}
+
+StoreInst *StoreInst::CreateWithBundles(Value *Val, Value *Ptr,
+                                        ArrayRef<OperandBundleDef> Bundles,
+                                        const LoadStoreInstProperties &Props,
+                                        InsertPosition InsertBefore) {
+  if (Bundles.empty())
+    return new StoreInst(Val, Ptr, Props, InsertBefore);
+  unsigned TotalOps = 2 + countLoadStoreBundleInputs(Bundles);
+  unsigned DescBytes = Bundles.size() * sizeof(CallBase::BundleOpInfo);
+  IntrusiveOperandsAndDescriptorAllocMarker Marker{TotalOps, DescBytes};
+  return new (Marker)
+      StoreInst(Val, Ptr, Bundles, Marker, Props, InsertBefore);
+}
+
+StoreInst *StoreInst::cloneWithoutOperandBundles() const {
+  auto *NewSI = new StoreInst(getOperand(0), getOperand(1),
+                              getProperties(), /*InsertBefore=*/nullptr);
+  NewSI->copyMetadata(*this);
+  return NewSI;
+}
+
+void StoreInst::dropOperandBundles() {
+  if (!hasOperandBundles())
+    return;
+  setSubclassData<BundlesDroppedField>(true);
+  for (unsigned i = 2, e = getNumOperands(); i != e; ++i)
+    setOperand(i, PoisonValue::get(getOperand(i)->getType()));
+}
+
+bool StoreInst::hasIdenticalOperandBundles(const StoreInst &Other) const {
+  return hasIdenticalLoadStoreBundles(*this, Other);
 }
 
 //===----------------------------------------------------------------------===//
@@ -4551,11 +4681,23 @@ AllocaInst *AllocaInst::cloneImpl() const {
 }
 
 LoadInst *LoadInst::cloneImpl() const {
+  if (hasOperandBundles()) {
+    SmallVector<OperandBundleDef, 4> Bundles;
+    getOperandBundlesAsDefs(Bundles);
+    return CreateWithBundles(getType(), getOperand(0), Bundles, Twine(),
+                             getProperties(), /*InsertBefore=*/nullptr);
+  }
   return new LoadInst(getType(), getOperand(0), Twine(), getProperties(),
                       /*InsertBefore=*/nullptr);
 }
 
 StoreInst *StoreInst::cloneImpl() const {
+  if (hasOperandBundles()) {
+    SmallVector<OperandBundleDef, 4> Bundles;
+    getOperandBundlesAsDefs(Bundles);
+    return CreateWithBundles(getOperand(0), getOperand(1), Bundles,
+                             getProperties(), /*InsertBefore=*/nullptr);
+  }
   return new StoreInst(getOperand(0), getOperand(1), getProperties(),
                        /*InsertBefore=*/nullptr);
 }

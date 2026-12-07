@@ -11,6 +11,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "llvm/IR/Instruction.h"
+#include "llvm/ADT/Statistic.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/IR/AttributeMask.h"
@@ -29,6 +30,10 @@
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/Compiler.h"
 using namespace llvm;
+
+#define DEBUG_TYPE "ir-bundles"
+STATISTIC(NumSpeculationBundlesDropped,
+          "Number of load/store operand bundles dropped on speculation/hoist");
 
 namespace llvm {
 
@@ -550,6 +555,20 @@ void Instruction::dropPoisonGeneratingAttributes() {
 void Instruction::dropUBImplyingAttrsAndUnknownMetadata(
     ArrayRef<unsigned> KnownIDs) {
   dropUnknownNonDebugMetadata(KnownIDs);
+  if (auto *LI = dyn_cast<LoadInst>(this)) {
+    if (LI->hasOperandBundles()) {
+      LI->dropOperandBundles();
+      ++NumSpeculationBundlesDropped;
+    }
+    return;
+  }
+  if (auto *SI = dyn_cast<StoreInst>(this)) {
+    if (SI->hasOperandBundles()) {
+      SI->dropOperandBundles();
+      ++NumSpeculationBundlesDropped;
+    }
+    return;
+  }
   auto *CB = dyn_cast<CallBase>(this);
   if (!CB)
     return;
@@ -587,6 +606,10 @@ void Instruction::dropUBImplyingAttrsAndMetadata(ArrayRef<unsigned> Keep) {
 }
 
 bool Instruction::hasUBImplyingAttrs() const {
+  if (auto *LI = dyn_cast<LoadInst>(this))
+    return LI->hasOperandBundles();
+  if (auto *SI = dyn_cast<StoreInst>(this))
+    return SI->hasOperandBundles();
   auto *CB = dyn_cast<CallBase>(this);
   if (!CB)
     return false;

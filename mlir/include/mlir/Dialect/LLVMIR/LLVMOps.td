@@ -401,8 +401,12 @@ def LLVM_LoadOp : LLVM_MemAccessOpBase<"load",
               OptionalAttr<LLVM_DereferenceableAttr>:$dereferenceable,
               UnitAttr:$noundef,
               OptionalAttr<LLVM_ConstantRangeAttr>:$range);
+  dag opBundleArgs = (ins VariadicOfVariadic<LLVM_Type,
+                                             "op_bundle_sizes">:$op_bundle_operands,
+                          DenseI32ArrayAttr:$op_bundle_sizes,
+                          OptionalAttr<ArrayAttr>:$op_bundle_tags);
   // Append the aliasing related attributes defined in LLVM_MemAccessOpBase.
-  let arguments = !con(args, aliasAttrs);
+  let arguments = !con(args, aliasAttrs, opBundleArgs);
   let results = (outs LLVM_LoadableType:$res);
   string llvmInstName = "Load";
   let description = [{
@@ -445,11 +449,27 @@ def LLVM_LoadOp : LLVM_MemAccessOpBase<"load",
       `noundef` $noundef |
       `range` `` $range
     )
+    ( custom<OpBundles>($op_bundle_operands, type($op_bundle_operands),
+                        $op_bundle_tags)^ )?
     prop-dict
     attr-dict `:` qualified(type($addr)) `->` type($res)
   }];
   string llvmBuilder = [{
-    auto *inst = builder.CreateLoad($_resultType, $addr, $volatile_);
+    llvm::LoadInst *inst = nullptr;
+    if (op.getOpBundleTags() && !op.getOpBundleTags()->empty()) {
+      auto opBundles = convertOperandBundles(
+          op.getOpBundleOperands(), op.getOpBundleTags(), moduleTranslation);
+      llvm::Align defAlign =
+          builder.GetInsertBlock()->getDataLayout().getABITypeAlign($_resultType);
+      llvm::LoadStoreInstProperties props{
+          $volatile_, defAlign, llvm::AtomicOrdering::NotAtomic,
+          llvm::SyncScope::System, /*IsElementwise=*/false};
+      inst = llvm::LoadInst::CreateWithBundles($_resultType, $addr, opBundles,
+                                               "", props);
+      builder.Insert(inst);
+    } else {
+      inst = builder.CreateLoad($_resultType, $addr, $volatile_);
+    }
     $res = inst;
     if ($invariant) {
       llvm::MDNode *metadata = llvm::MDNode::get(inst->getContext(), {});
@@ -506,8 +526,12 @@ def LLVM_StoreOp : LLVM_MemAccessOpBase<"store",
               DefaultValuedAttr<
                 AtomicOrdering, "AtomicOrdering::not_atomic">:$ordering,
               OptionalAttr<StrAttr>:$syncscope);
+  dag opBundleArgs = (ins VariadicOfVariadic<LLVM_Type,
+                                             "op_bundle_sizes">:$op_bundle_operands,
+                          DenseI32ArrayAttr:$op_bundle_sizes,
+                          OptionalAttr<ArrayAttr>:$op_bundle_tags);
   // Append the aliasing related attributes defined in LLVM_MemAccessOpBase.
-  let arguments = !con(args, aliasAttrs);
+  let arguments = !con(args, aliasAttrs, opBundleArgs);
   string llvmInstName = "Store";
   let description = [{
     The `store` operation is used to write to memory. A store may be marked as
@@ -537,11 +561,27 @@ def LLVM_StoreOp : LLVM_MemAccessOpBase<"store",
     (`volatile` $volatile_^)? $value `,` $addr
     (`atomic` (`syncscope` `(` $syncscope^ `)`)? $ordering^)?
     oilist(`invariant_group` $invariantGroup)
+    ( custom<OpBundles>($op_bundle_operands, type($op_bundle_operands),
+                        $op_bundle_tags)^ )?
     prop-dict
     attr-dict `:` type($value) `,` qualified(type($addr))
   }];
   string llvmBuilder = [{
-    auto *inst = builder.CreateStore($value, $addr, $volatile_);
+    llvm::StoreInst *inst = nullptr;
+    if (op.getOpBundleTags() && !op.getOpBundleTags()->empty()) {
+      auto opBundles = convertOperandBundles(
+          op.getOpBundleOperands(), op.getOpBundleTags(), moduleTranslation);
+      llvm::Align defAlign =
+          builder.GetInsertBlock()->getDataLayout().getABITypeAlign(
+              $value->getType());
+      llvm::LoadStoreInstProperties props{
+          $volatile_, defAlign, llvm::AtomicOrdering::NotAtomic,
+          llvm::SyncScope::System, /*IsElementwise=*/false};
+      inst = llvm::StoreInst::CreateWithBundles($value, $addr, opBundles, props);
+      builder.Insert(inst);
+    } else {
+      inst = builder.CreateStore($value, $addr, $volatile_);
+    }
   }] # setOrderingCode
      # setSyncScopeCode
      # setAlignmentCode

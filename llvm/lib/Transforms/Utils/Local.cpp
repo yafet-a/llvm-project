@@ -91,6 +91,8 @@ using namespace llvm::PatternMatch;
 
 STATISTIC(NumRemoved, "Number of unreachable basic blocks removed");
 STATISTIC(NumPHICSEs, "Number of PHI's that got CSE'd");
+STATISTIC(NumCSEBundlesDropped,
+          "Number of load/store operand bundles dropped on CSE/merge");
 
 static cl::opt<bool> PHICSEDebugHash(
     "phicse-debug-hash",
@@ -3131,6 +3133,19 @@ static void combineMetadata(Instruction *K, const Instruction *J,
 void llvm::combineMetadataForCSE(Instruction *K, const Instruction *J,
                                  bool DoesKMove) {
   combineMetadata(K, J, DoesKMove);
+  if (auto *KL = dyn_cast<LoadInst>(K); KL && KL->hasOperandBundles()) {
+    auto *JL = dyn_cast<LoadInst>(J);
+    if (!JL || !KL->hasIdenticalOperandBundles(*JL)) {
+      KL->dropOperandBundles();
+      ++NumCSEBundlesDropped;
+    }
+  } else if (auto *KS = dyn_cast<StoreInst>(K); KS && KS->hasOperandBundles()) {
+    auto *JS = dyn_cast<StoreInst>(J);
+    if (!JS || !KS->hasIdenticalOperandBundles(*JS)) {
+      KS->dropOperandBundles();
+      ++NumCSEBundlesDropped;
+    }
+  }
 }
 
 void llvm::combineAAMetadata(Instruction *K, const Instruction *J) {

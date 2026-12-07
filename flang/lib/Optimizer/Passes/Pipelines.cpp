@@ -121,6 +121,8 @@ getFIRToLLVMPassOptions(const MLIRToLLVMPassPipelineConfig &config) {
   options.typeDescriptorsRenamedForAssembly =
       !disableCompilerGeneratedNamesConversion;
   options.ComplexRange = config.ComplexRange;
+  options.emitArrayExtents = enableArrayExtentsAssumption &&
+                             config.OptLevel >= llvm::OptimizationLevel::O2;
   return options;
 }
 

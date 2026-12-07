@@ -9276,16 +9276,15 @@ static bool passingValueIsAlwaysUndefined(Value *V, Instruction *I, bool PtrValu
 
     // Load from null is undefined.
     if (LoadInst *LI = dyn_cast<LoadInst>(User))
-      if (!LI->isVolatile())
+      if (!LI->isVolatile() && &Use == &LI->getOperandUse(0))
         return !NullPointerIsDefined(LI->getFunction(),
                                      LI->getPointerAddressSpace());
 
     // Store to null is undefined.
     if (StoreInst *SI = dyn_cast<StoreInst>(User))
-      if (!SI->isVolatile())
-        return (!NullPointerIsDefined(SI->getFunction(),
-                                      SI->getPointerAddressSpace())) &&
-               SI->getPointerOperand() == I;
+      if (!SI->isVolatile() && &Use == &SI->getOperandUse(1))
+        return !NullPointerIsDefined(SI->getFunction(),
+                                     SI->getPointerAddressSpace());
 
     // llvm.assume(false/undef) always triggers immediate UB.
     if (auto *Assume = dyn_cast<AssumeInst>(User)) {

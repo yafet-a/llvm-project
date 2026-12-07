@@ -74,10 +74,16 @@ protected:
     Op<0>() = V;
   }
 
+  UnaryInstruction(Type *Ty, unsigned iType, Value *V, AllocInfo AI,
+                   InsertPosition InsertBefore = nullptr)
+      : Instruction(Ty, iType, AI, InsertBefore) {
+    Op<0>() = V;
+  }
+
 public:
   // allocate space for exactly one operand
   void *operator new(size_t S) { return User::operator new(S, AllocMarker); }
-  void operator delete(void *Ptr) { User::operator delete(Ptr, AllocMarker); }
+  void operator delete(void *Ptr) { User::operator delete(Ptr); }
 
   /// Transparently provide more efficient getOperand methods.
   DECLARE_TRANSPARENT_OPERAND_ACCESSORS(Value);
@@ -97,9 +103,8 @@ public:
 };
 
 template <>
-struct OperandTraits<UnaryInstruction> :
-  public FixedNumOperandTraits<UnaryInstruction, 1> {
-};
+struct OperandTraits<UnaryInstruction>
+    : public VariadicOperandTraits<UnaryInstruction> {};
 
 DEFINE_TRANSPARENT_OPERAND_ACCESSORS(UnaryInstruction, Value)
 
@@ -2239,6 +2244,7 @@ public:
     return false;
   }
 
+public:
   /// Used to keep track of an operand bundle.  See the main comment on
   /// OperandBundleUser above.
   struct BundleOpInfo {

@@ -1520,8 +1520,14 @@ static const Instruction *findMayClobberedPtrAccess(LoadInst *Load,
 
   Instruction *OtherAccess = nullptr;
 
-  for (auto *U : PtrOp->users()) {
-    if (U != Load && (isa<LoadInst>(U) || isa<StoreInst>(U))) {
+  for (Use &UseRef : PtrOp->uses()) {
+    User *U = UseRef.getUser();
+    bool IsMemAccess =
+        (isa<LoadInst>(U) &&
+         UseRef.getOperandNo() == LoadInst::getPointerOperandIndex()) ||
+        (isa<StoreInst>(U) &&
+         UseRef.getOperandNo() == StoreInst::getPointerOperandIndex());
+    if (U != Load && IsMemAccess) {
       auto *I = cast<Instruction>(U);
       if (I->getFunction() == Load->getFunction() && DT->dominates(I, Load)) {
         // Use the most immediately dominating value.
@@ -1541,8 +1547,14 @@ static const Instruction *findMayClobberedPtrAccess(LoadInst *Load,
 
   // There is no dominating use, check if we can find a closest non-dominating
   // use that lies between any other potentially available use and Load.
-  for (auto *U : PtrOp->users()) {
-    if (U != Load && (isa<LoadInst>(U) || isa<StoreInst>(U))) {
+  for (Use &UseRef : PtrOp->uses()) {
+    User *U = UseRef.getUser();
+    bool IsMemAccess =
+        (isa<LoadInst>(U) &&
+         UseRef.getOperandNo() == LoadInst::getPointerOperandIndex()) ||
+        (isa<StoreInst>(U) &&
+         UseRef.getOperandNo() == StoreInst::getPointerOperandIndex());
+    if (U != Load && IsMemAccess) {
       auto *I = cast<Instruction>(U);
       if (I->getFunction() == Load->getFunction() &&
           isPotentiallyReachable(I, Load, nullptr, DT)) {

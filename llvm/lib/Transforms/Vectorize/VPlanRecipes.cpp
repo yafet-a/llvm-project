@@ -4125,7 +4125,13 @@ void VPReplicateRecipe::execute(VPTransformState &State) {
   assert(IsSingleScalar &&
          "VPReplicateRecipes must be unrolled before ::execute");
   auto *Instr = getUnderlyingInstr();
-  Instruction *Cloned = Instr->clone();
+  Instruction *Cloned;
+  if (auto *LI = dyn_cast<LoadInst>(Instr))
+    Cloned = LI->cloneWithoutOperandBundles();
+  else if (auto *SI = dyn_cast<StoreInst>(Instr))
+    Cloned = SI->cloneWithoutOperandBundles();
+  else
+    Cloned = Instr->clone();
   Type *ResultTy = getScalarType();
   if (!ResultTy->isVoidTy()) {
     Cloned->setName(Instr->getName() + ".cloned");

@@ -7810,6 +7810,8 @@ bool llvm::isSafeToSpeculativelyExecuteWithOpcode(
       return false;
     if (mustSuppressSpeculation(*LI))
       return false;
+    if (!IgnoreUBImplyingAttrs && LI->hasUBImplyingAttrs())
+      return false;
     const DataLayout &DL = LI->getDataLayout();
     return isDereferenceableAndAlignedPointer(
         LI->getPointerOperand(), LI->getType(), LI->getAlign(),

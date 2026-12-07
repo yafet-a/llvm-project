@@ -3263,6 +3263,69 @@ struct InsertOnRangeOpConversion
 };
 } // namespace
 
+/// Marks an array coordinate eligible for load/store array operand bundles.
+static constexpr llvm::StringLiteral inRangeSubscriptsAttrName =
+    "fir.in_range_subscripts";
+
+/// Return whether the frontend can state a complete in-range array contract
+/// for \p coor. Boxed arrays carry their extents in the descriptor; unboxed
+/// arrays must have an explicit, non-assumed-size shape.
+static bool hasInRangeSubscripts(fir::cg::XArrayCoorOp coor) {
+  if (coor.getRank() < 2)
+    return false;
+  if (!coor.getSubcomponent().empty() || !coor.getLenParams().empty())
+    return false;
+  if (llvm::all_of(coor.getIndices(), [](mlir::Value idx) {
+        return idx.getDefiningOp<mlir::arith::ConstantIntOp>() ||
+               idx.getDefiningOp<mlir::arith::ConstantIndexOp>();
+      }))
+    return false;
+  if (!mlir::isa<fir::BaseBoxType>(coor.getMemref().getType())) {
+    if (coor.getShape().empty() ||
+        llvm::isa_and_nonnull<fir::AssumedSizeExtentOp>(
+            coor.getShape().back().getDefiningOp()))
+      return false;
+  }
+  return true;
+}
+
+struct ArrayBundleInfo {
+  mlir::Value base;
+  llvm::SmallVector<mlir::Value, 4> extents;
+  llvm::SmallVector<mlir::Value, 4> strides;
+  llvm::SmallVector<mlir::Value, 4> subscripts;
+};
+using ArrayBundleMap = llvm::DenseMap<mlir::Value, ArrayBundleInfo>;
+
+/// Record array shape and zero-based subscripts for \p access.
+static void recordArrayBundleInfo(const fir::LLVMTypeConverter &converter,
+                                   mlir::Location loc, mlir::Value base,
+                                   mlir::Value access, mlir::ValueRange extents,
+                                   mlir::ValueRange strides,
+                                   mlir::ValueRange subscripts,
+                                   mlir::ConversionPatternRewriter &rewriter,
+                                   void *arrayBundleMapPtr = nullptr) {
+  auto *map = static_cast<ArrayBundleMap *>(arrayBundleMapPtr);
+  if (!map)
+    return;
+  mlir::Type i64Ty = rewriter.getI64Type();
+  ArrayBundleInfo info;
+  info.base = base;
+  info.extents.reserve(extents.size());
+  for (mlir::Value extent : extents)
+    info.extents.push_back(
+        fir::integerCast(converter, loc, rewriter, i64Ty, extent));
+  info.strides.reserve(strides.size());
+  for (mlir::Value stride : strides)
+    info.strides.push_back(
+        fir::integerCast(converter, loc, rewriter, i64Ty, stride));
+  info.subscripts.reserve(subscripts.size());
+  for (mlir::Value subscript : subscripts)
+    info.subscripts.push_back(
+        fir::integerCast(converter, loc, rewriter, i64Ty, subscript));
+  (*map)[access] = std::move(info);
+}
+
 namespace {
 /// XArrayCoor is the address arithmetic on a dynamically shaped, sliced,
 /// shifted etc. array.
@@ -3310,6 +3373,10 @@ struct XArrayCoorOpConversion
     mlir::LLVM::IntegerOverflowFlags addMulFlags = nsw | nuw;
     mlir::LLVM::GEPNoWrapFlags gepFlags =
         mlir::LLVM::GEPNoWrapFlags::nusw | mlir::LLVM::GEPNoWrapFlags::nuw;
+    const bool emitArrayExtents = coor->hasAttr(inRangeSubscriptsAttrName);
+    llvm::SmallVector<mlir::Value> extents;
+    llvm::SmallVector<mlir::Value> strides;
+    llvm::SmallVector<mlir::Value> subscripts;
 
     // For each dimension of the array, generate the offset calculation.
     for (unsigned i = 0; i < rank; ++i, ++indexOffset, ++shapeOffset,
@@ -3319,6 +3386,7 @@ struct XArrayCoorOpConversion
       mlir::Value lb =
           isShifted ? integerCast(loc, rewriter, idxTy, operands[shiftOffset])
                     : one;
+
       mlir::Value step = one;
       bool normalSlice = isSliced;
       // Compute zero based index in dimension i of the element, applying
@@ -3353,6 +3421,8 @@ struct XArrayCoorOpConversion
         diff = mlir::LLVM::AddOp::create(rewriter, loc, idxTy, diff, adj,
                                          indexFlags);
       }
+      if (emitArrayExtents)
+        subscripts.push_back(diff);
       // Update the offset given the stride and the zero based index `diff`
       // that was just computed.
       if (baseIsBoxed) {
@@ -3363,6 +3433,12 @@ struct XArrayCoorOpConversion
             mlir::LLVM::MulOp::create(rewriter, loc, idxTy, diff, stride, nsw);
         offset =
             mlir::LLVM::AddOp::create(rewriter, loc, idxTy, sc, offset, nsw);
+        if (emitArrayExtents) {
+          extents.push_back(getDimFieldFromBox(loc, baseBoxTyPair, operands[0],
+                                               i, kDimExtentPos, idxTy,
+                                               rewriter));
+          strides.push_back(stride);
+        }
       } else {
         // Use stride computed at last iteration.
         auto sc = mlir::LLVM::MulOp::create(rewriter, loc, idxTy, diff, prevExt,
@@ -3374,6 +3450,8 @@ struct XArrayCoorOpConversion
         auto nextExt = integerCast(loc, rewriter, idxTy, operands[shapeOffset]);
         prevExt = mlir::LLVM::MulOp::create(rewriter, loc, idxTy, prevExt,
                                             nextExt, addMulFlags);
+        if (emitArrayExtents)
+          extents.push_back(nextExt);
       }
     }
 
@@ -3388,6 +3466,9 @@ struct XArrayCoorOpConversion
       auto addr =
           mlir::LLVM::GEPOp::create(rewriter, loc, llvmPtrTy, byteTy, base,
                                     args, mlir::LLVM::GEPNoWrapFlags::nusw);
+      if (emitArrayExtents)
+        recordArrayBundleInfo(lowerTy(), loc, base, addr, extents, strides,
+                               subscripts, rewriter, options.arrayBundleMap);
       if (coor.getSubcomponent().empty()) {
         rewriter.replaceOp(coor, addr);
         return mlir::success();
@@ -3450,8 +3531,13 @@ struct XArrayCoorOpConversion
                          coor.getSubcomponent().size()));
       args.append(indices.begin(), indices.end());
     }
-    rewriter.replaceOpWithNewOp<mlir::LLVM::GEPOp>(
-        coor, llvmPtrTy, gepObjectType, adaptor.getMemref(), args, gepFlags);
+    auto addr =
+        mlir::LLVM::GEPOp::create(rewriter, loc, llvmPtrTy, gepObjectType,
+                                  adaptor.getMemref(), args, gepFlags);
+    if (emitArrayExtents)
+      recordArrayBundleInfo(lowerTy(), loc, adaptor.getMemref(), addr, extents,
+                             {}, subscripts, rewriter, options.arrayBundleMap);
+    rewriter.replaceOp(coor, addr);
     return mlir::success();
   }
 };
@@ -5271,6 +5357,18 @@ public:
       return;
     }
 
+    // Eligibility depends on the FIR use graph, which conversion rewrites.
+    // Record it before applying any conversion patterns.
+    ArrayBundleMap arrayBundles;
+    if (options.emitArrayExtents) {
+      options.arrayBundleMap = &arrayBundles;
+      mod.walk([](fir::cg::XArrayCoorOp coor) {
+        if (hasInRangeSubscripts(coor))
+          coor->setAttr(inRangeSubscriptsAttrName,
+                        mlir::UnitAttr::get(coor.getContext()));
+      });
+    }
+
     auto *context = getModule().getContext();
     fir::LLVMTypeConverter typeConverter{getModule(),
                                          options.applyTBAA || applyTBAA,
@@ -5343,6 +5441,78 @@ public:
     if (mlir::failed(mlir::applyFullConversion(getModule(), target,
                                                std::move(pattern)))) {
       signalPassFailure();
+      return;
+    }
+
+    if (!arrayBundles.empty()) {
+      mlir::OpBuilder builder(context);
+      llvm::DenseMap<mlir::Value, mlir::Value> replacedLoads;
+      auto remap = [&](mlir::Value v) {
+        for (auto it = replacedLoads.find(v); it != replacedLoads.end();
+             it = replacedLoads.find(v))
+          v = it->second;
+        return v;
+      };
+      for (auto &[rawAddr, info] : arrayBundles) {
+        mlir::Value addr = remap(rawAddr);
+        llvm::SmallVector<mlir::Value, 6> extentArgs;
+        extentArgs.reserve(info.extents.size() + 1);
+        extentArgs.push_back(remap(info.base));
+        for (mlir::Value e : info.extents)
+          extentArgs.push_back(remap(e));
+        llvm::SmallVector<mlir::Value, 4> subArgs, strideArgs;
+        for (mlir::Value s : info.subscripts)
+          subArgs.push_back(remap(s));
+        llvm::SmallVector<mlir::ValueRange, 3> bundles{extentArgs, subArgs};
+        llvm::SmallVector<mlir::Attribute, 3> tags{
+            builder.getStringAttr("array.extents"),
+            builder.getStringAttr("array.subscripts")};
+        if (!info.strides.empty()) {
+          for (mlir::Value st : info.strides)
+            strideArgs.push_back(remap(st));
+          bundles.push_back(strideArgs);
+          tags.push_back(builder.getStringAttr("array.strides"));
+        }
+        auto tagsAttr = builder.getArrayAttr(tags);
+        llvm::SmallVector<mlir::Operation *, 4> memUsers;
+        for (mlir::Operation *user : addr.getUsers()) {
+          if (auto loadOp = mlir::dyn_cast<mlir::LLVM::LoadOp>(user);
+              loadOp && loadOp.getAddr() == addr && !loadOp.getOpBundleTags())
+            memUsers.push_back(loadOp);
+          else if (auto storeOp = mlir::dyn_cast<mlir::LLVM::StoreOp>(user);
+                   storeOp && storeOp.getAddr() == addr &&
+                   !storeOp.getOpBundleTags())
+            memUsers.push_back(storeOp);
+        }
+        for (mlir::Operation *user : memUsers) {
+          builder.setInsertionPoint(user);
+          if (auto loadOp = mlir::dyn_cast<mlir::LLVM::LoadOp>(user)) {
+            auto newLoad = mlir::LLVM::LoadOp::create(
+                builder, loadOp.getLoc(), loadOp.getType(), loadOp.getAddr(),
+                loadOp.getAlignmentAttr(), loadOp.getVolatile_(),
+                loadOp.getNontemporal(), loadOp.getInvariant(),
+                loadOp.getInvariantGroup(), loadOp.getOrdering(),
+                loadOp.getSyncscopeAttr(), loadOp.getDereferenceableAttr(),
+                loadOp.getNoundef(), loadOp.getRangeAttr(),
+                loadOp.getAccessGroupsAttr(), loadOp.getAliasScopesAttr(),
+                loadOp.getNoaliasScopesAttr(), loadOp.getTbaaAttr(), bundles,
+                tagsAttr);
+            replacedLoads[loadOp.getResult()] = newLoad.getResult();
+            loadOp.replaceAllUsesWith(newLoad.getResult());
+            loadOp.erase();
+          } else if (auto storeOp = mlir::dyn_cast<mlir::LLVM::StoreOp>(user)) {
+            mlir::LLVM::StoreOp::create(
+                builder, storeOp.getLoc(), storeOp.getValue(),
+                storeOp.getAddr(), storeOp.getAlignmentAttr(),
+                storeOp.getVolatile_(), storeOp.getNontemporal(),
+                storeOp.getInvariantGroup(), storeOp.getOrdering(),
+                storeOp.getSyncscopeAttr(), storeOp.getAccessGroupsAttr(),
+                storeOp.getAliasScopesAttr(), storeOp.getNoaliasScopesAttr(),
+                storeOp.getTbaaAttr(), bundles, tagsAttr);
+            storeOp.erase();
+          }
+        }
+      }
     }
 
     // Run pass to add comdats to functions that have weak linkage on relevant

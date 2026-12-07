@@ -4971,7 +4971,8 @@ private:
               // this is considered okay.
               assert(
                   In &&
-                  (isa<ExtractValueInst, ExtractElementInst, CallBase>(In) ||
+                  (isa<ExtractValueInst, ExtractElementInst, CallBase, LoadInst,
+                       StoreInst>(In) ||
                    In->getNumOperands() ==
                        Bundle->getTreeEntry()->getNumOperands() ||
                    (isa<ZExtInst>(In) && Bundle->getTreeEntry()->getOpcode() ==
@@ -5040,6 +5041,22 @@ private:
           // unscheduled-deps counters balanced; otherwise the operand's bundle
           // may never become ready and scheduling would assert.
           if (TotalOpCount > 0) {
+            // Array bundle inputs are dependencies, not vector operand columns.
+            if (isa<LoadInst, StoreInst>(In)) {
+              unsigned Begin = isa<LoadInst>(In) ? 1 : 2;
+              for (const Use &U : drop_begin(In->operands(), Begin)) {
+                auto *OpI = dyn_cast<Instruction>(U.get());
+                if (!OpI)
+                  continue;
+                auto It = OperandsUses.find(OpI);
+                if (It == OperandsUses.end() || It->second == 0)
+                  continue;
+                --It->second;
+                --TotalOpCount;
+                if (ScheduleData *OpSD = getScheduleData(OpI))
+                  DecrUnsched(OpSD, /*IsControl=*/false);
+              }
+            }
             if (auto *CI = dyn_cast<CallInst>(In)) {
               Intrinsic::ID ID = getVectorIntrinsicIDForCall(CI, R.TLI);
               for (unsigned ArgIdx : seq<unsigned>(CI->arg_size())) {
@@ -7627,6 +7644,8 @@ void BoUpSLP::buildReorderableOperands(
           (UserTE->State == TreeEntry::Vectorize ||
            UserTE->State == TreeEntry::StridedVectorize ||
            UserTE->State == TreeEntry::ExpandVectorize))
+        continue;
+      if (UserTE->getOpcode() == Instruction::Store && I >= 2)
         continue;
       if (UserTE->getOpcode() == Instruction::Load &&
           (UserTE->State == TreeEntry::Vectorize ||

@@ -51,6 +51,7 @@
 #include "llvm/Analysis/Delinearization.h"
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/ScalarEvolution.h"
+#include "llvm/Analysis/ScalarEvolutionDivision.h"
 #include "llvm/Analysis/ScalarEvolutionExpressions.h"
 #include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/InstIterator.h"
@@ -1710,6 +1711,42 @@ bool DependenceInfo::testMIV(const SCEV *Src, const SCEV *Dst,
          banerjeeMIVtest(Src, Dst, Loops, Result);
 }
 
+/// Return true when Expr is a two-level mixed-radix recurrence
+/// `Outer * TripCount(Inner) + Inner` that does not vary in any other loop of
+/// the nest rooted at \p Outermost. With no-wrap recurrences and a unit-step
+/// inner loop, this maps each pair of normalized loop iterations to a distinct
+/// integer.
+static bool isKnownInjectiveTwoLevelAddRec(const SCEV *Expr,
+                                           ScalarEvolution &SE,
+                                           const Loop *Outermost,
+                                           const Instruction *CtxI) {
+  const auto *InnerAR = dyn_cast<SCEVAddRecExpr>(Expr);
+  if (!Outermost || !InnerAR || !InnerAR->isAffine() ||
+      !InnerAR->hasNoSignedWrap())
+    return false;
+
+  const auto *OuterAR = dyn_cast<SCEVAddRecExpr>(InnerAR->getStart());
+  if (!OuterAR || !OuterAR->isAffine() || !OuterAR->hasNoSignedWrap() ||
+      !SE.isLoopInvariant(OuterAR->getStart(), Outermost))
+    return false;
+
+  const Loop *InnerLoop = InnerAR->getLoop();
+  const Loop *OuterLoop = OuterAR->getLoop();
+  if (!OuterLoop->contains(InnerLoop) ||
+      !InnerAR->getStepRecurrence(SE)->isOne())
+    return false;
+
+  const SCEV *InnerBTC = SE.getBackedgeTakenCount(InnerLoop);
+  if (isa<SCEVCouldNotCompute>(InnerBTC))
+    return false;
+
+  const SCEV *Radix = SE.getAddExpr(InnerBTC, SE.getOne(InnerBTC->getType()));
+  const SCEV *OuterStep = OuterAR->getStepRecurrence(SE);
+  return SE.isLoopInvariant(OuterStep, Outermost) && Radix == OuterStep &&
+         SE.isKnownPredicateAt(ICmpInst::ICMP_SGT, OuterStep,
+                               SE.getZero(OuterStep->getType()), CtxI);
+}
+
 /// Given a SCEVMulExpr, returns its first operand if its first operand is a
 /// constant and the product doesn't overflow in a signed sense. Otherwise,
 /// returns std::nullopt. For example, given (10 * X * Y)<nsw>, it returns 10.
@@ -2451,6 +2488,9 @@ bool DependenceInfo::tryDelinearize(Instruction *Src, Instruction *Dst,
 /// Try to delinearize \p SrcAccessFn and \p DstAccessFn if the underlying
 /// arrays accessed are fixed-size arrays. Return true if delinearization was
 /// successful.
+static void reassertSubscriptNoWrap(ScalarEvolution &SE,
+                                    SmallVectorImpl<const SCEV *> &Subscripts);
+
 bool DependenceInfo::tryDelinearizeFixedSize(
     Instruction *Src, Instruction *Dst, const SCEV *SrcAccessFn,
     const SCEV *DstAccessFn, SmallVectorImpl<const SCEV *> &SrcSubscripts,
@@ -2467,16 +2507,27 @@ bool DependenceInfo::tryDelinearizeFixedSize(
   const SCEV *ElemSize = SE->getElementSize(Src);
   assert(ElemSize == SE->getElementSize(Dst) && "Different element sizes");
   SmallVector<const SCEV *, 4> SrcSizes, DstSizes;
-  if (!delinearizeFixedSizeArray(*SE, SE->removePointerBase(SrcAccessFn),
-                                 SrcSubscripts, SrcSizes, ElemSize) ||
-      !delinearizeFixedSizeArray(*SE, SE->removePointerBase(DstAccessFn),
-                                 DstSubscripts, DstSizes, ElemSize))
+  DelinearizationShapeKind SrcShapeKind, DstShapeKind;
+  SmallVector<const SCEV *, 4> SrcInRange, DstInRange;
+  if (!delinearizeFixedSizeArray(*SE, SrcAccessFn, SrcSubscripts, SrcSizes,
+                                 ElemSize, SrcShapeKind, Src, &SrcInRange) ||
+      !delinearizeFixedSizeArray(*SE, DstAccessFn, DstSubscripts, DstSizes,
+                                 ElemSize, DstShapeKind, Dst, &DstInRange))
     return false;
 
   // Check that the two size arrays are non-empty and equal in length and
-  // value.  SCEV expressions are uniqued, so we can compare pointers.
-  if (SrcSizes.size() != DstSizes.size() ||
-      !std::equal(SrcSizes.begin(), SrcSizes.end(), DstSizes.begin())) {
+  // value, and loop-invariant across the enclosing loops of Src and Dst.
+  auto IsInvariantFor = [&](const Instruction *I) {
+    for (const Loop *L = LI->getLoopFor(I->getParent()); L;
+         L = L->getParentLoop())
+      if (any_of(SrcSizes,
+                 [&](const SCEV *S) { return !SE->isLoopInvariant(S, L); }))
+        return false;
+    return true;
+  };
+  if (SrcShapeKind != DstShapeKind || SrcSizes.size() != DstSizes.size() ||
+      !std::equal(SrcSizes.begin(), SrcSizes.end(), DstSizes.begin()) ||
+      !IsInvariantFor(Src) || !IsInvariantFor(Dst)) {
     SrcSubscripts.clear();
     DstSubscripts.clear();
     return false;
@@ -2493,12 +2544,17 @@ bool DependenceInfo::tryDelinearizeFixedSize(
   // iff the subscripts are positive and are less than the range of the
   // dimension.
   if (Opts.da_delinearization_checks) {
-    if (!validateDelinearizationResult(*SE, SrcSizes, SrcSubscripts) ||
-        !validateDelinearizationResult(*SE, DstSizes, DstSubscripts)) {
+    if (!validateDelinearizationResult(*SE, SrcSizes, SrcSubscripts,
+                                       SrcShapeKind, Src, SrcInRange) ||
+        !validateDelinearizationResult(*SE, DstSizes, DstSubscripts,
+                                       DstShapeKind, Dst, DstInRange)) {
       SrcSubscripts.clear();
       DstSubscripts.clear();
       return false;
     }
+
+    reassertSubscriptNoWrap(*SE, SrcSubscripts);
+    reassertSubscriptNoWrap(*SE, DstSubscripts);
   }
   LLVM_DEBUG({
     dbgs() << "Delinearized subscripts of fixed-size array\n"
@@ -2506,6 +2562,72 @@ bool DependenceInfo::tryDelinearizeFixedSize(
            << "DstGEP:" << *getLoadStorePointerOperand(Dst) << "\n";
   });
   return true;
+}
+
+// Recover parametric dimension sizes from the complete per-loop strides. This
+// preserves an extent such as 1 + smax(0, ub-lb), whose additive constant is
+// lost when only the parametric terms of a stride are collected.
+static bool computeSizesFromStrides(ScalarEvolution &SE, const SCEV *Expr,
+                                    const SCEV *ElementSize,
+                                    SmallVectorImpl<const SCEV *> &Sizes) {
+  SmallVector<const SCEV *, 4> Strides;
+  const SCEV *E = Expr;
+  while (const auto *AR = dyn_cast<SCEVAddRecExpr>(E)) {
+    if (!AR->isAffine())
+      return false;
+    Strides.push_back(AR->getStepRecurrence(SE));
+    E = AR->getStart();
+  }
+  if (Strides.size() < 2)
+    return false;
+
+  auto Divide = [&](const SCEV *A, const SCEV *B) -> const SCEV * {
+    const SCEV *Q, *R;
+    SCEVDivision::divide(SE, A, B, &Q, &R);
+    if (!R->isZero() || Q->isZero())
+      return nullptr;
+    return Q;
+  };
+
+  for (const SCEV *&S : Strides) {
+    if (const SCEV *Q = Divide(S, ElementSize))
+      S = Q;
+    else
+      return false;
+  }
+
+  auto IsMultipleOf = [&](const SCEV *A, const SCEV *B) {
+    return Divide(A, B) != nullptr;
+  };
+  llvm::stable_sort(Strides, [&](const SCEV *A, const SCEV *B) {
+    return IsMultipleOf(A, B) && !IsMultipleOf(B, A);
+  });
+
+  for (unsigned K = 0, N = Strides.size() - 1; K < N; ++K) {
+    const SCEV *Q = Divide(Strides[K], Strides[K + 1]);
+    if (!Q || isa<SCEVConstant>(Q))
+      return false;
+    Sizes.push_back(Q);
+  }
+  Sizes.push_back(ElementSize);
+  return true;
+}
+
+// Delinearization's element-size division may drop nsw from a canonical
+// unit-stride recurrence. Once validation proves that the subscript remains in
+// range, a +/-1 recurrence cannot wrap and remain in that range.
+static void reassertSubscriptNoWrap(ScalarEvolution &SE,
+                                    SmallVectorImpl<const SCEV *> &Subscripts) {
+  for (const SCEV *&S : Subscripts) {
+    const auto *AR = dyn_cast<SCEVAddRecExpr>(S);
+    if (!AR || !AR->isAffine() || AR->hasNoSignedWrap())
+      continue;
+    const auto *Step = dyn_cast<SCEVConstant>(AR->getStepRecurrence(SE));
+    if (!Step || (!Step->getAPInt().isOne() && !Step->getAPInt().isAllOnes()))
+      continue;
+    S = SE.getAddRecExpr(AR->getStart(), AR->getStepRecurrence(SE),
+                         AR->getLoop(), SCEV::FlagNSW);
+  }
 }
 
 bool DependenceInfo::tryDelinearizeParametricSize(
@@ -2532,14 +2654,16 @@ bool DependenceInfo::tryDelinearizeParametricSize(
   if (!SrcAR || !DstAR || !SrcAR->isAffine() || !DstAR->isAffine())
     return false;
 
-  // First step: collect parametric terms in both array references.
-  SmallVector<const SCEV *, 4> Terms;
-  collectParametricTerms(*SE, SrcAR, Terms);
-  collectParametricTerms(*SE, DstAR, Terms);
-
-  // Second step: find subscript sizes.
+  // Prefer complete stride ratios so runtime extents keep their additive
+  // constant. Fall back to the existing term/GCD recovery.
   SmallVector<const SCEV *, 4> Sizes;
-  findArrayDimensions(*SE, Terms, Sizes, ElementSize);
+  if (!computeSizesFromStrides(*SE, SrcAR, ElementSize, Sizes)) {
+    Sizes.clear();
+    SmallVector<const SCEV *, 4> Terms;
+    collectParametricTerms(*SE, SrcAR, Terms);
+    collectParametricTerms(*SE, DstAR, Terms);
+    findArrayDimensions(*SE, Terms, Sizes, ElementSize);
+  }
 
   // Third step: compute the access functions for each subscript.
   computeAccessFunctions(*SE, SrcAR, SrcSubscripts, Sizes);
@@ -2556,10 +2680,23 @@ bool DependenceInfo::tryDelinearizeParametricSize(
   // and dst.
   // FIXME: It may be better to record these sizes and add them as constraints
   // to the dependency checks.
-  if (Opts.da_delinearization_checks)
-    if (!validateDelinearizationResult(*SE, Sizes, SrcSubscripts) ||
-        !validateDelinearizationResult(*SE, Sizes, DstSubscripts))
+  if (Opts.da_delinearization_checks) {
+    SmallVector<const SCEV *, 4> SrcInRange, DstInRange;
+    arrayExtentsDescribeDelinearization(*SE, SrcAccessFn, Sizes, SrcSubscripts,
+                                        ElementSize, Src, SrcInRange);
+    arrayExtentsDescribeDelinearization(*SE, DstAccessFn, Sizes, DstSubscripts,
+                                        ElementSize, Dst, DstInRange);
+    if (!validateDelinearizationResult(
+            *SE, Sizes, SrcSubscripts,
+            DelinearizationShapeKind::UnknownOuterDimension, Src, SrcInRange) ||
+        !validateDelinearizationResult(
+            *SE, Sizes, DstSubscripts,
+            DelinearizationShapeKind::UnknownOuterDimension, Dst, DstInRange))
       return false;
+
+    reassertSubscriptNoWrap(*SE, SrcSubscripts);
+    reassertSubscriptNoWrap(*SE, DstSubscripts);
+  }
 
   return true;
 }
@@ -2699,10 +2836,12 @@ DependenceInfo::depends(Instruction *Src, Instruction *Dst,
   SmallVector<Subscript, 2> Pair(Pairs);
   Pair[0].Src = SrcEv;
   Pair[0].Dst = DstEv;
+  bool HasValidatedDelinearization = false;
   if (Opts.da_delinearize) {
     if (tryDelinearize(Src, Dst, Pair)) {
       LLVM_DEBUG(dbgs() << "    delinearized\n");
       Pairs = Pair.size();
+      HasValidatedDelinearization = Opts.da_delinearization_checks;
     }
   }
 
@@ -2754,6 +2893,20 @@ DependenceInfo::depends(Instruction *Src, Instruction *Dst,
     LLVM_DEBUG(dbgs() << "\tclass = " << Pair[P].Classification << "\n");
     LLVM_DEBUG(dbgs() << "\tloops = ");
     LLVM_DEBUG(dumpSmallBitVector(Pair[P].Loops));
+
+    // A validated delinearization is injective from its subscript tuple to the
+    // flat address. For a self-access, an injective recurrence additionally
+    // proves equality in the loops it maps one-to-one.
+    if (Src == Dst && HasValidatedDelinearization &&
+        Pair[P].Src == Pair[P].Dst) {
+      const Loop *Outermost = SrcLoop ? SrcLoop->getOutermostLoop() : nullptr;
+      if (isKnownInjectiveTwoLevelAddRec(Pair[P].Src, *SE, Outermost, Src)) {
+        LLVM_DEBUG(dbgs() << "\ttwo-level subscript is injective\n");
+        for (unsigned Level : Pair[P].Loops.set_bits())
+          if (Level > 0 && Level <= CommonLevels)
+            Result.DV[Level - 1].Direction &= Dependence::DVEntry::EQ;
+      }
+    }
   }
 
   // Test each subscript individually

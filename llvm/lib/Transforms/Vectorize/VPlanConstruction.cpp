@@ -297,8 +297,14 @@ void PlainCFGBuilder::createVPInstructionsForVPBB(VPBasicBlock *VPBB,
       // Translate LLVM-IR operands into VPValue operands and set them in the
       // new VPInstruction.
       SmallVector<VPValue *, 4> VPOperands;
-      for (Value *Op : Inst->operands())
-        VPOperands.push_back(getOrCreateVPOperand(Op));
+      unsigned NumOperands = Inst->getNumOperands();
+      // Rebuilt accesses need not retain the scalar array contract.
+      if (isa<LoadInst>(Inst))
+        NumOperands = 1;
+      else if (isa<StoreInst>(Inst))
+        NumOperands = 2;
+      for (unsigned OpIdx = 0; OpIdx != NumOperands; ++OpIdx)
+        VPOperands.push_back(getOrCreateVPOperand(Inst->getOperand(OpIdx)));
       if (auto *EVI = dyn_cast<ExtractValueInst>(Inst))
         for (unsigned Idx : EVI->indices())
           VPOperands.push_back(Plan->getConstantInt(32, Idx));

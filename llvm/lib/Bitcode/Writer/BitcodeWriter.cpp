@@ -435,7 +435,11 @@ private:
                         SmallVectorImpl<unsigned> &Vals);
   bool pushValueOrMetadata(const Value *V, unsigned InstID,
                            SmallVectorImpl<unsigned> &Vals);
+  template <typename BundleOwnerT>
+  void writeOperandBundlesImpl(const BundleOwnerT &Owner, unsigned InstID);
   void writeOperandBundles(const CallBase &CB, unsigned InstID);
+  void writeOperandBundles(const LoadInst &LI, unsigned InstID);
+  void writeOperandBundles(const StoreInst &SI, unsigned InstID);
   void pushValue(const Value *V, unsigned InstID,
                  SmallVectorImpl<unsigned> &Vals);
   void pushValueSigned(const Value *V, unsigned InstID,
@@ -3258,13 +3262,14 @@ bool ModuleBitcodeWriter::pushValueOrMetadata(const Value *V, unsigned InstID,
   return pushValueAndType(V, InstID, Vals);
 }
 
-void ModuleBitcodeWriter::writeOperandBundles(const CallBase &CS,
-                                              unsigned InstID) {
+template <typename BundleOwnerT>
+void ModuleBitcodeWriter::writeOperandBundlesImpl(const BundleOwnerT &Owner,
+                                                  unsigned InstID) {
   SmallVector<unsigned, 64> Record;
-  LLVMContext &C = CS.getContext();
+  LLVMContext &C = Owner.getContext();
 
-  for (unsigned i = 0, e = CS.getNumOperandBundles(); i != e; ++i) {
-    const auto &Bundle = CS.getOperandBundleAt(i);
+  for (unsigned i = 0, e = Owner.getNumOperandBundles(); i != e; ++i) {
+    const auto &Bundle = Owner.getOperandBundleAt(i);
     Record.push_back(C.getOperandBundleTagID(Bundle.getTagName()));
 
     for (auto &Input : Bundle.Inputs)
@@ -3273,6 +3278,21 @@ void ModuleBitcodeWriter::writeOperandBundles(const CallBase &CS,
     Stream.EmitRecord(bitc::FUNC_CODE_OPERAND_BUNDLE, Record);
     Record.clear();
   }
+}
+
+void ModuleBitcodeWriter::writeOperandBundles(const CallBase &CS,
+                                              unsigned InstID) {
+  writeOperandBundlesImpl(CS, InstID);
+}
+
+void ModuleBitcodeWriter::writeOperandBundles(const LoadInst &LI,
+                                              unsigned InstID) {
+  writeOperandBundlesImpl(LI, InstID);
+}
+
+void ModuleBitcodeWriter::writeOperandBundles(const StoreInst &SI,
+                                              unsigned InstID) {
+  writeOperandBundlesImpl(SI, InstID);
 }
 
 /// pushValue - Like pushValueAndType, but where the type of the value is
@@ -3652,6 +3672,8 @@ void ModuleBitcodeWriter::writeInstruction(const Instruction &I,
 
   case Instruction::Load: {
     const auto &LI = cast<LoadInst>(I);
+    if (LI.hasOperandBundles())
+      writeOperandBundles(LI, InstID);
     if (LI.isAtomic()) {
       Code = bitc::FUNC_CODE_INST_LOADATOMIC;
       pushValueAndType(LI.getOperand(0), InstID, Vals);
@@ -3674,6 +3696,8 @@ void ModuleBitcodeWriter::writeInstruction(const Instruction &I,
 
   case Instruction::Store: {
     const auto &SI = cast<StoreInst>(I);
+    if (SI.hasOperandBundles())
+      writeOperandBundles(SI, InstID);
     if (SI.isAtomic()) {
       Code = bitc::FUNC_CODE_INST_STOREATOMIC;
     } else {

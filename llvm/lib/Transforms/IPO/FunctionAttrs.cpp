@@ -708,8 +708,7 @@ ArgumentAccessInfo getArgumentAccessInfo(const Instruction *I,
       return {ArgumentAccessInfo::AccessType::Write, std::move(AccessRanges)};
     }
   } else if (auto *LI = dyn_cast<LoadInst>(I)) {
-    if (LI->isSimple()) {
-      assert(&LI->getOperandUse(0) == ArgUse.U);
+    if (LI->isSimple() && &LI->getOperandUse(0) == ArgUse.U) {
       // Get the fixed type size of "LI". Different from Write, if "LI"
       // doesn't have a fixed type size, we conservatively set as a clobber
       // with an empty access range.
