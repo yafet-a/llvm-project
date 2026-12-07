@@ -1145,7 +1145,7 @@ protected:
 
 public:
   static bool classof(const Instruction *I) {
-    return isa<LoadInst>(I) || isa<CastInst>(I) || isa<FreezeInst>(I);
+    return isa<CastInst>(I) || isa<FreezeInst>(I);
   }
   static bool classof(const Value *V) {
     return isa<Instruction>(V) && classof(cast<Instruction>(V));
@@ -1242,10 +1242,10 @@ public:
   }
 };
 
-class LoadInst final : public UnaryInstruction {
+class LoadInst final : public SingleLLVMInstructionImpl<llvm::LoadInst> {
   /// Use LoadInst::create() instead of calling the constructor.
   LoadInst(llvm::LoadInst *LI, Context &Ctx)
-      : UnaryInstruction(ClassID::Load, Opcode::Load, LI, Ctx) {}
+      : SingleLLVMInstructionImpl(ClassID::Load, Opcode::Load, LI, Ctx) {}
   friend Context; // for LoadInst()
 
 public:

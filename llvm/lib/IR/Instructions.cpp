@@ -1371,7 +1371,8 @@ LoadInst::LoadInst(Type *Ty, Value *Ptr, const Twine &Name,
 LoadInst::LoadInst(Type *Ty, Value *Ptr, const Twine &Name, bool isVolatile,
                    Align Align, AtomicOrdering Order, SyncScope::ID SSID,
                    InsertPosition InsertBef)
-    : UnaryInstruction(Ty, Load, Ptr, InsertBef) {
+    : Instruction(Ty, Load, AllocMarker, InsertBef) {
+  Op<0>() = Ptr;
   setVolatile(isVolatile);
   setAlignment(Align);
   setAtomic(Order, SSID);
@@ -1406,7 +1407,8 @@ LoadInst::LoadInst(Type *Ty, Value *Ptr, ArrayRef<OperandBundleDef> Bundles,
                    AllocInfo AI, const Twine &Name,
                    const LoadStoreInstProperties &Props,
                    InsertPosition InsertBef)
-    : UnaryInstruction(Ty, Load, Ptr, AI, InsertBef) {
+    : Instruction(Ty, Load, AI, InsertBef) {
+  Op<0>() = Ptr;
   populateLoadStoreBundles(this, Bundles, /*BeginIndex=*/1,
                            bundle_op_info_begin());
   setProperties(Props);

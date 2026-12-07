@@ -194,7 +194,7 @@ struct LoadStoreInstProperties {
 
 /// An instruction for reading from memory. This uses the SubclassData field in
 /// Value to store whether or not the load is volatile.
-class LoadInst : public UnaryInstruction {
+class LoadInst : public Instruction {
   using VolatileField = BoolBitfieldElementT<0>;
   using AlignmentField = AlignmentBitfieldElementT<VolatileField::NextBit>;
   using OrderingField = AtomicOrderingBitfieldElementT<AlignmentField::NextBit>;
@@ -206,6 +206,8 @@ class LoadInst : public UnaryInstruction {
                 "Bitfields must be contiguous");
 
   void AssertOK();
+
+  constexpr static IntrusiveOperandsAllocMarker AllocMarker{1};
 
 protected:
   // Note: Instruction needs to be a friend here to call cloneImpl.
@@ -297,7 +299,12 @@ private:
   }
 
 public:
-  using UnaryInstruction::operator new;
+  // allocate space for exactly one operand
+  void *operator new(size_t S) { return User::operator new(S, AllocMarker); }
+  void operator delete(void *Ptr) { User::operator delete(Ptr); }
+
+  /// Transparently provide more efficient getOperand methods.
+  DECLARE_TRANSPARENT_OPERAND_ACCESSORS(Value);
 
   /// Return true if this is a load from a volatile memory location.
   bool isVolatile() const { return getSubclassData<VolatileField>(); }
@@ -402,6 +409,11 @@ private:
   /// own field.
   SyncScope::ID SSID;
 };
+
+template <>
+struct OperandTraits<LoadInst> : public VariadicOperandTraits<LoadInst> {};
+
+DEFINE_TRANSPARENT_OPERAND_ACCESSORS(LoadInst, Value)
 
 //===----------------------------------------------------------------------===//
 //                                StoreInst Class

@@ -74,16 +74,10 @@ protected:
     Op<0>() = V;
   }
 
-  UnaryInstruction(Type *Ty, unsigned iType, Value *V, AllocInfo AI,
-                   InsertPosition InsertBefore = nullptr)
-      : Instruction(Ty, iType, AI, InsertBefore) {
-    Op<0>() = V;
-  }
-
 public:
   // allocate space for exactly one operand
   void *operator new(size_t S) { return User::operator new(S, AllocMarker); }
-  void operator delete(void *Ptr) { User::operator delete(Ptr); }
+  void operator delete(void *Ptr) { User::operator delete(Ptr, AllocMarker); }
 
   /// Transparently provide more efficient getOperand methods.
   DECLARE_TRANSPARENT_OPERAND_ACCESSORS(Value);
@@ -91,7 +85,6 @@ public:
   // Methods for support type inquiry through isa, cast, and dyn_cast:
   static bool classof(const Instruction *I) {
     return I->isUnaryOp() || I->getOpcode() == Instruction::Alloca ||
-           I->getOpcode() == Instruction::Load ||
            I->getOpcode() == Instruction::VAArg ||
            I->getOpcode() == Instruction::ExtractValue ||
            I->getOpcode() == Instruction::Freeze ||
@@ -103,8 +96,9 @@ public:
 };
 
 template <>
-struct OperandTraits<UnaryInstruction>
-    : public VariadicOperandTraits<UnaryInstruction> {};
+struct OperandTraits<UnaryInstruction> :
+  public FixedNumOperandTraits<UnaryInstruction, 1> {
+};
 
 DEFINE_TRANSPARENT_OPERAND_ACCESSORS(UnaryInstruction, Value)
 
